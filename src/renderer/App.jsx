@@ -9,8 +9,11 @@ import {
   ChevronRight,
   Terminal,
   Plus,
-  Trash2
+  Trash2,
+  Settings,
+  AlertCircle
 } from 'lucide-react';
+import GitConfigWizard from './components/GitConfigWizard';
 import './App.css';
 
 function App() {
@@ -18,16 +21,19 @@ function App() {
   const [projects, setProjects] = useState([]);
   const [filteredProjects, setFilteredProjects] = useState([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [isLoading, setIsLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [showAddProject, setShowAddProject] = useState(false);
+  const [showConfigWizard, setShowConfigWizard] = useState(false);
   const [newProject, setNewProject] = useState({ name: '', path: '' });
+  const [gitConfig, setGitConfig] = useState(null);
   
   const inputRef = useRef(null);
 
-  // Cargar proyectos al iniciar
+  // Cargar proyectos y verificar Git al iniciar
   useEffect(() => {
     loadProjects();
+    checkGitConfig();
     
     // Escuchar evento para enfocar input
     window.electronAPI.onFocusInput(() => {
@@ -37,8 +43,14 @@ function App() {
       }
     });
     
+    // Escuchar evento para verificar configuración Git
+    window.electronAPI.onCheckGitConfig(() => {
+      checkGitConfig();
+    });
+    
     return () => {
       window.electronAPI.removeFocusInputListener();
+      window.electronAPI.removeCheckGitConfigListener();
     };
   }, []);
 
@@ -100,6 +112,24 @@ function App() {
       setProjects(projectsList);
     } catch (error) {
       console.error('Error cargando proyectos:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const checkGitConfig = async () => {
+    try {
+      const config = await window.electronAPI.checkGitConfig();
+      setGitConfig(config);
+      
+      // Mostrar advertencia si Git no está configurado
+      if (!config.git?.installed || !config.config?.configured) {
+        setTimeout(() => {
+          setMessage('⚠️ Git no está configurado. Usa "config" para configurarlo.');
+        }, 1000);
+      }
+    } catch (error) {
+      console.error('Error verificando configuración Git:', error);
     }
   };
 
@@ -182,6 +212,18 @@ function App() {
     }
   };
 
+  const handleConfigCommand = () => {
+    setShowConfigWizard(true);
+    setInputValue('');
+  };
+
+  // Verificar si el input es un comando
+  const isCommand = (input) => {
+    const commands = ['add', 'config', 'projects', 'branches', 'status', 'commit', 'push'];
+    const firstWord = input.split(' ')[0];
+    return commands.includes(firstWord);
+  };
+
   return (
     <div className="app">
       {/* Header */}
@@ -189,8 +231,25 @@ function App() {
         <div className="header-left">
           <Terminal size={20} />
           <span className="app-name">Git Manage</span>
+          {gitConfig && (!gitConfig.git?.installed || !gitConfig.config?.configured) && (
+            <button 
+              className="config-warning"
+              onClick={() => setShowConfigWizard(true)}
+              title="Git no configurado - Haz clic para configurar"
+            >
+              <AlertCircle size={16} />
+              <span>Configurar Git</span>
+            </button>
+          )}
         </div>
         <div className="header-right">
+          <button 
+            className="icon-button"
+            onClick={() => setShowConfigWizard(true)}
+            title="Configurar Git"
+          >
+            <Settings size={18} />
+          </button>
           <button 
             className="icon-button"
             onClick={() => setShowAddProject(true)}
@@ -208,7 +267,7 @@ function App() {
           ref={inputRef}
           type="text"
           className="main-input"
-          placeholder="Escribe un comando (add, projects, branches...) o busca proyectos..."
+          placeholder="Escribe un comando (config, add, projects, branches...) o busca proyectos..."
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
           autoFocus
@@ -275,6 +334,13 @@ function App() {
       <div className="suggestions">
         <div className="suggestion-title">Comandos disponibles:</div>
         <div className="suggestion-items">
+          <span 
+            className="suggestion-item highlight"
+            onClick={handleConfigCommand}
+            style={{ cursor: 'pointer' }}
+          >
+            config
+          </span>
           <span className="suggestion-item">add &lt;nombre&gt; &lt;ruta&gt;</span>
           <span className="suggestion-item">projects</span>
           <span className="suggestion-item">branches</span>
@@ -361,6 +427,20 @@ function App() {
               </div>
             </motion.div>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Wizard de configuración Git */}
+      <AnimatePresence>
+        {showConfigWizard && (
+          <GitConfigWizard
+            onClose={() => setShowConfigWizard(false)}
+            onComplete={() => {
+              setShowConfigWizard(false);
+              setMessage('✅ Git configurado exitosamente');
+              checkGitConfig();
+            }}
+          />
         )}
       </AnimatePresence>
     </div>
