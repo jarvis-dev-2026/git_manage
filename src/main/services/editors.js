@@ -1,0 +1,270 @@
+const fs = require('fs');
+const path = require('path');
+const { execFileSync, spawn } = require('child_process');
+const os = require('os');
+
+function safeExists(filePath) {
+  if (!filePath) return false;
+  try {
+    return fs.existsSync(filePath);
+  } catch {
+    return false;
+  }
+}
+
+function uniqueById(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item?.id) continue;
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function tryWhere(exeName) {
+  try {
+    const out = execFileSync('where', [exeName], {
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const lines = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveExecutable(execPath) {
+  if (!execPath || typeof execPath !== 'string') return null;
+  const trimmed = execPath.trim();
+  if (!trimmed) return null;
+  if (safeExists(trimmed)) return trimmed;
+  const byWhere = tryWhere(path.basename(trimmed));
+  if (byWhere && safeExists(byWhere)) return byWhere;
+  return null;
+}
+
+function toFileUri(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const normalized = resolved.replace(/\\/g, '/');
+
+  if (/^[A-Za-z]:\//.test(normalized)) {
+    return encodeURI(`file:///${normalized}`);
+  }
+
+  if (normalized.startsWith('//')) {
+    return encodeURI(`file:${normalized}`);
+  }
+
+  return encodeURI(`file://${normalized}`);
+}
+
+function resolveProjectOpenPath(editorId, projectPath) {
+  if (!projectPath || typeof projectPath !== 'string') return projectPath;
+
+  const normalized = projectPath.trim();
+  if (!normalized) return projectPath;
+
+  const lower = normalized.toLowerCase();
+  if (editorId === 'trae' && lower.endsWith('.trae')) {
+    const withoutExt = normalized.slice(0, -5);
+    if (safeExists(withoutExt)) {
+      try {
+        if (fs.statSync(withoutExt).isDirectory()) return withoutExt;
+      } catch {
+      }
+    }
+  }
+
+  return projectPath;
+}
+
+function detectWindowsEditors() {
+  const localAppData = process.env.LOCALAPPDATA;
+  const programFiles = process.env.PROGRAMFILES;
+  const programFilesX86 = process.env['PROGRAMFILES(X86)'];
+
+  const candidates = [
+    {
+      id: 'vscode',
+      name: 'Visual Studio Code',
+      exePaths: [
+        localAppData ? path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe') : null,
+        programFiles ? path.join(programFiles, 'Microsoft VS Code', 'Code.exe') : null,
+      ],
+      where: 'code',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'vscode-insiders',
+      name: 'Visual Studio Code Insiders',
+      exePaths: [
+        localAppData ? path.join(localAppData, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe') : null,
+        programFiles ? path.join(programFiles, 'Microsoft VS Code Insiders', 'Code - Insiders.exe') : null,
+      ],
+      where: 'code-insiders',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      exePaths: [
+        localAppData ? path.join(localAppData, 'Programs', 'Cursor', 'Cursor.exe') : null,
+        localAppData ? path.join(localAppData, 'Programs', 'cursor', 'Cursor.exe') : null,
+      ],
+      where: 'cursor',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'trae',
+      name: 'Trae',
+      exePaths: [
+        localAppData ? path.join(localAppData, 'Programs', 'Trae', 'Trae.exe') : null,
+        localAppData ? path.join(localAppData, 'Programs', 'trae', 'Trae.exe') : null,
+        localAppData ? path.join(localAppData, 'Trae', 'Trae.exe') : null,
+        programFiles ? path.join(programFiles, 'Trae', 'Trae.exe') : null,
+      ],
+      where: 'trae',
+      args: [],
+    },
+    {
+      id: 'vscodium',
+      name: 'VSCodium',
+      exePaths: [
+        localAppData ? path.join(localAppData, 'Programs', 'VSCodium', 'VSCodium.exe') : null,
+        programFiles ? path.join(programFiles, 'VSCodium', 'VSCodium.exe') : null,
+      ],
+      where: 'codium',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'sublime',
+      name: 'Sublime Text',
+      exePaths: [
+        programFiles ? path.join(programFiles, 'Sublime Text', 'sublime_text.exe') : null,
+        programFiles ? path.join(programFiles, 'Sublime Text 3', 'sublime_text.exe') : null,
+        programFilesX86 ? path.join(programFilesX86, 'Sublime Text', 'sublime_text.exe') : null,
+      ],
+      where: 'subl',
+      args: [],
+    },
+    {
+      id: 'webstorm',
+      name: 'WebStorm',
+      exePaths: [
+        programFiles ? path.join(programFiles, 'JetBrains', 'WebStorm', 'bin', 'webstorm64.exe') : null,
+        localAppData ? path.join(localAppData, 'Programs', 'JetBrains', 'WebStorm', 'bin', 'webstorm64.exe') : null,
+      ],
+      args: [],
+    },
+    {
+      id: 'intellij',
+      name: 'IntelliJ IDEA',
+      exePaths: [
+        programFiles ? path.join(programFiles, 'JetBrains', 'IntelliJ IDEA', 'bin', 'idea64.exe') : null,
+        localAppData ? path.join(localAppData, 'Programs', 'JetBrains', 'IntelliJ IDEA', 'bin', 'idea64.exe') : null,
+      ],
+      args: [],
+    },
+    {
+      id: 'pycharm',
+      name: 'PyCharm',
+      exePaths: [
+        programFiles ? path.join(programFiles, 'JetBrains', 'PyCharm', 'bin', 'pycharm64.exe') : null,
+        localAppData ? path.join(localAppData, 'Programs', 'JetBrains', 'PyCharm', 'bin', 'pycharm64.exe') : null,
+      ],
+      args: [],
+    },
+  ];
+
+  const editors = [];
+
+  for (const c of candidates) {
+    const resolved =
+      c.exePaths.find((p) => safeExists(p)) ?? (c.where ? tryWhere(c.where) : null) ?? null;
+
+    if (!resolved) continue;
+    editors.push({
+      id: c.id,
+      name: c.name,
+      execPath: resolved,
+      args: Array.isArray(c.args) ? c.args : [],
+    });
+  }
+
+  return uniqueById(editors).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+class EditorsService {
+  listInstalledEditors() {
+    const platform = os.platform();
+    if (platform === 'win32') return detectWindowsEditors();
+    return [];
+  }
+
+  openProjectInEditor({ editorId, execPath, projectPath, args }) {
+    if (!projectPath || typeof projectPath !== 'string') {
+      return { success: false, error: 'Ruta de proyecto inválida' };
+    }
+    const openPath = resolveProjectOpenPath(editorId, projectPath);
+    if (!safeExists(openPath)) {
+      return { success: false, error: 'El proyecto no existe en disco' };
+    }
+
+    if (!execPath || typeof execPath !== 'string') {
+      return { success: false, error: 'Editor inválido' };
+    }
+    const resolvedExecPath = resolveExecutable(execPath);
+    if (!resolvedExecPath) {
+      return { success: false, error: 'No se encontró el ejecutable del editor' };
+    }
+
+    try {
+      const baseArgs = Array.isArray(args) ? args.filter((a) => typeof a === 'string') : [];
+      const vscodeLikeIds = new Set(['vscode', 'vscode-insiders', 'cursor', 'vscodium', 'trae']);
+      const isVscodeLike = vscodeLikeIds.has(editorId);
+
+      let finalArgs = [...baseArgs];
+      if (isVscodeLike) {
+        let isDirectory = false;
+        try {
+          isDirectory = fs.statSync(openPath).isDirectory();
+        } catch {
+          isDirectory = false;
+        }
+
+        if (!finalArgs.includes('--reuse-window')) {
+          finalArgs.unshift('--reuse-window');
+        }
+
+        if (isDirectory) {
+          finalArgs.push('--folder-uri', toFileUri(openPath));
+        } else {
+          finalArgs.push('--file-uri', toFileUri(openPath));
+        }
+      } else {
+        finalArgs.push(openPath);
+      }
+
+      const child = spawn(resolvedExecPath, finalArgs, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      return { success: true, editorId: editorId ?? null };
+    } catch (error) {
+      return { success: false, error: error?.message || 'Error abriendo el editor' };
+    }
+  }
+}
+
+module.exports = EditorsService;
+

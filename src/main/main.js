@@ -3,21 +3,24 @@ const path = require('path');
 const DatabaseService = require('./services/database');
 const GitService = require('./services/git');
 const GitConfigService = require('./services/git-config');
+const EditorsService = require('./services/editors');
 
 // Servicios
 let dbService = null;
 let gitService = null;
 let gitConfigService = null;
+let editorsService = null;
 
 // Ventana principal
 let mainWindow = null;
+let suppressHideOnBlur = false;
 
 // Configuración
 const isDev = process.env.NODE_ENV === 'development';
 const APP_WIDTH = 800;
 const APP_HEIGHT = 600;
-const LAUNCHER_WIDTH = 600;
-const LAUNCHER_HEIGHT = 400;
+const LAUNCHER_WIDTH = 720;
+const LAUNCHER_HEIGHT = 480;
 
 function createWindow() {
   // Crear ventana flotante estilo launcher
@@ -39,6 +42,30 @@ function createWindow() {
     },
   });
 
+  if (!isDev) {
+    mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+      const csp = [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self'"
+      ].join('; ');
+
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Content-Security-Policy': [csp]
+        }
+      });
+    });
+  }
+
   // Cargar la aplicación React
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
@@ -49,6 +76,7 @@ function createWindow() {
 
   // Eventos de la ventana
   mainWindow.on('blur', () => {
+    if (suppressHideOnBlur) return;
     if (mainWindow && !mainWindow.webContents.isDevToolsOpened()) {
       mainWindow.hide();
     }
@@ -70,6 +98,9 @@ function initializeServices() {
     
     // Servicio de configuración Git
     gitConfigService = new GitConfigService();
+
+    // Servicio de editores
+    editorsService = new EditorsService();
     
     console.log('✅ Servicios inicializados correctamente');
   } catch (error) {
@@ -147,9 +178,24 @@ function setupIpcHandlers() {
 
   ipcMain.handle('git:checkout', async (event, { projectPath, branch }) => {
     try {
-      return await gitService.checkoutBranch(projectPath, branch);
+      const onProgress = (progressData) => {
+        event.sender.send('git:progress', progressData);
+      };
+      return await gitService.checkoutBranch(projectPath, branch, onProgress);
     } catch (error) {
       console.error('Error cambiando rama:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:pull', async (event, projectPath) => {
+    try {
+      const onProgress = (progressData) => {
+        event.sender.send('git:progress', progressData);
+      };
+      return await gitService.pull(projectPath, onProgress);
+    } catch (error) {
+      console.error('Error haciendo pull:', error);
       return { error: error.message };
     }
   });
@@ -163,9 +209,18 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('git:commit', async (event, { projectPath, message }) => {
+  ipcMain.handle('git:add', async (event, { projectPath, files }) => {
     try {
-      return await gitService.commit(projectPath, message);
+      return await gitService.add(projectPath, files);
+    } catch (error) {
+      console.error('Error haciendo add:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:commit', async (event, { projectPath, message, files }) => {
+    try {
+      return await gitService.commit(projectPath, message, files);
     } catch (error) {
       console.error('Error haciendo commit:', error);
       return { error: error.message };
@@ -177,6 +232,15 @@ function setupIpcHandlers() {
       return await gitService.push(projectPath);
     } catch (error) {
       console.error('Error haciendo push:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:push-upstream', async (event, { projectPath, branchName, remote }) => {
+    try {
+      return await gitService.pushSetUpstream(projectPath, branchName, remote);
+    } catch (error) {
+      console.error('Error haciendo push -u:', error);
       return { error: error.message };
     }
   });
@@ -237,14 +301,87 @@ function setupIpcHandlers() {
     }
   });
 
+  ipcMain.handle('git:fetch', async (event, projectPath) => {
+    try {
+      return await gitService.fetch(projectPath);
+    } catch (error) {
+      console.error('Error haciendo fetch:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:branches-all', async (event, projectPath) => {
+    try {
+      return await gitService.getBranchesAll(projectPath);
+    } catch (error) {
+      console.error('Error obteniendo ramas:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:merge', async (event, { projectPath, branch }) => {
+    try {
+      return await gitService.merge(projectPath, branch);
+    } catch (error) {
+      console.error('Error haciendo merge:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:rebase', async (event, { projectPath, branch }) => {
+    try {
+      return await gitService.rebase(projectPath, branch);
+    } catch (error) {
+      console.error('Error haciendo rebase:', error);
+      return { error: error.message };
+    }
+  });
+
+  ipcMain.handle('git:create-branch-from', async (event, { projectPath, newBranch, baseBranch }) => {
+    try {
+      return await gitService.createBranchFrom(projectPath, newBranch, baseBranch);
+    } catch (error) {
+      console.error('Error creando rama:', error);
+      return { error: error.message };
+    }
+  });
+
   // Diálogos
   ipcMain.handle('dialog:open-directory', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      properties: ['openDirectory'],
-    });
-    
-    if (result.canceled) return null;
-    return result.filePaths[0];
+    suppressHideOnBlur = true;
+    try {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        properties: ['openDirectory'],
+      });
+      
+      if (result.canceled) return null;
+      return result.filePaths[0];
+    } finally {
+      suppressHideOnBlur = false;
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+        mainWindow.focus();
+      }
+    }
+  });
+
+  // Editores
+  ipcMain.handle('editors:list', async () => {
+    try {
+      return editorsService ? editorsService.listInstalledEditors() : [];
+    } catch (error) {
+      console.error('Error listando editores:', error);
+      return [];
+    }
+  });
+
+  ipcMain.handle('editors:open-project', async (event, payload) => {
+    try {
+      if (!editorsService) return { success: false, error: 'Servicio de editores no disponible' };
+      return editorsService.openProjectInEditor(payload || {});
+    } catch (error) {
+      console.error('Error abriendo proyecto en editor:', error);
+      return { success: false, error: error.message };
+    }
   });
 }
 

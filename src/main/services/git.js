@@ -20,9 +20,17 @@ class GitService {
     }
   }
 
-  async checkoutBranch(projectPath, branch) {
+  async checkoutBranch(projectPath, branch, onProgress) {
     try {
-      const git = simpleGit(projectPath);
+      const options = {
+        baseDir: projectPath,
+      };
+      
+      if (onProgress) {
+        options.progress = onProgress;
+      }
+      
+      const git = simpleGit(options);
       await git.checkout(branch);
       
       return {
@@ -72,12 +80,31 @@ class GitService {
     }
   }
 
-  async commit(projectPath, message) {
+  async add(projectPath, files) {
     try {
       const git = simpleGit(projectPath);
-      
-      // Primero agregar todos los cambios
-      await git.add('.');
+      const list = Array.isArray(files) ? files.filter(Boolean) : [];
+      if (!list.length) {
+        return { success: true, message: 'Nada para agregar' };
+      }
+      await git.add(list);
+      return { success: true, message: 'Archivos agregados', files: list };
+    } catch (error) {
+      throw new Error(`Error haciendo add: ${error.message}`);
+    }
+  }
+
+  async commit(projectPath, message, files) {
+    try {
+      const git = simpleGit(projectPath);
+
+      const list = Array.isArray(files) ? files.filter(Boolean) : null;
+
+      if (list && list.length) {
+        await git.add(list);
+      } else {
+        await git.add('.');
+      }
       
       // Luego hacer commit
       const commitResult = await git.commit(message);
@@ -107,9 +134,17 @@ class GitService {
     }
   }
 
-  async pull(projectPath) {
+  async pull(projectPath, onProgress) {
     try {
-      const git = simpleGit(projectPath);
+      const options = {
+        baseDir: projectPath,
+      };
+      
+      if (onProgress) {
+        options.progress = onProgress;
+      }
+      
+      const git = simpleGit(options);
       const pullResult = await git.pull();
       
       return {
@@ -144,6 +179,64 @@ class GitService {
       return true;
     } catch (error) {
       return false;
+    }
+  }
+
+  async pushSetUpstream(projectPath, branchName, remote = 'origin') {
+    try {
+      const git = simpleGit(projectPath);
+      const result = await git.raw(['push', '-u', remote, branchName]);
+      return {
+        success: true,
+        message: `Push con upstream (${remote}/${branchName}) realizado`,
+        result,
+      };
+    } catch (error) {
+      throw new Error(`Error haciendo push -u: ${error.message}`);
+    }
+  }
+
+  async getBranchesAll(projectPath) {
+    try {
+      const git = simpleGit(projectPath);
+      const branchSummary = await git.branch(['-a']);
+      return {
+        current: branchSummary.current,
+        branches: branchSummary.all,
+        locals: branchSummary.branches,
+      };
+    } catch (error) {
+      throw new Error(`Error obteniendo ramas: ${error.message}`);
+    }
+  }
+
+  async merge(projectPath, branchName) {
+    try {
+      const git = simpleGit(projectPath);
+      const result = await git.merge([branchName]);
+      return { success: true, message: 'Merge realizado', result };
+    } catch (error) {
+      throw new Error(`Error haciendo merge: ${error.message}`);
+    }
+  }
+
+  async rebase(projectPath, branchName) {
+    try {
+      const git = simpleGit(projectPath);
+      const result = await git.raw(['rebase', branchName]);
+      return { success: true, message: 'Rebase realizado', result };
+    } catch (error) {
+      throw new Error(`Error haciendo rebase: ${error.message}`);
+    }
+  }
+
+  async createBranchFrom(projectPath, newBranch, baseBranch) {
+    try {
+      const git = simpleGit(projectPath);
+      await git.checkout(['-b', newBranch, baseBranch]);
+      return { success: true, message: `Rama creada: ${newBranch}`, branch: newBranch, base: baseBranch };
+    } catch (error) {
+      throw new Error(`Error creando rama: ${error.message}`);
     }
   }
 }

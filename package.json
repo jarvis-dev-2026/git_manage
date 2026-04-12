@@ -2,8 +2,13 @@
   "name": "git_manage",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "src/main/main.js",
   "scripts": {
+    "postinstall": "electron-builder install-app-deps",
+    "dev": "cross-env NODE_ENV=development concurrently \"vite\" \"wait-on http://localhost:5173 && npx electron .\"",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "cross-env NODE_ENV=production npx electron .",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -11,6 +16,7 @@
   "license": "ISC",
   "dependencies": {
     "better-sqlite3": "^12.8.0",
+    "@fontsource-variable/inter": "^5.2.6",
     "electron": "^41.2.0",
     "framer-motion": "^12.38.0",
     "lucide-react": "^1.8.0",

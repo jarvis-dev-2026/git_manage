@@ -1,450 +1,1166 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Search, 
-  GitBranch, 
-  FolderOpen, 
-  Check, 
-  X, 
-  ChevronRight,
-  Terminal,
-  Plus,
-  Trash2,
-  Settings,
-  AlertCircle
-} from 'lucide-react';
-import GitConfigWizard from './components/GitConfigWizard';
+import React, { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { X } from 'lucide-react';
 import './App.css';
+import ProjectList from './components/ProjectList';
+import ActionList from './components/ActionList';
+import BranchList from './components/BranchList';
+import EditorList from './components/EditorList';
+import FlowList from './components/FlowList';
+import LauncherHeader from './components/LauncherHeader';
+import FeedbackBar from './components/FeedbackBar';
+import GitConfigWizard from './components/GitConfigWizard';
+import {
+  createInitialLauncherState,
+  launcherReducer,
+  LauncherViews,
+  LauncherActionTypes,
+} from './state/launcherMachine';
+import * as dbService from './services/db.service';
+import * as gitService from './services/git.service';
+import * as editorsService from './services/editors.service';
+import {
+  CommitFlowSteps,
+  createCommitFlowFromStatus,
+  commitFlowReducer,
+  buildStageItems,
+  buildConfirmItems,
+  buildSyncConfirmItems,
+  buildSyncBranchItems,
+  buildSyncMethodItems,
+  getSelectedFiles,
+  normalizeSelectedSyncBranch,
+} from './flows/commitFlow';
+import {
+  BranchFlowSteps,
+  createBranchFlow,
+  branchFlowReducer,
+  buildBaseBranchItems,
+  validateNewBranchName,
+  normalizeBaseBranch,
+} from './flows/branchFlow';
 
-function App() {
-  const [inputValue, setInputValue] = useState('');
-  const [projects, setProjects] = useState([]);
-  const [filteredProjects, setFilteredProjects] = useState([]);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-  const [showAddProject, setShowAddProject] = useState(false);
-  const [showConfigWizard, setShowConfigWizard] = useState(false);
-  const [newProject, setNewProject] = useState({ name: '', path: '' });
-  const [gitConfig, setGitConfig] = useState(null);
-  
-  const inputRef = useRef(null);
+function clampIndex(index, length) {
+  if (length <= 0) return 0;
+  return Math.max(0, Math.min(index, length - 1));
+}
 
-  // Cargar proyectos y verificar Git al iniciar
-  useEffect(() => {
-    loadProjects();
-    checkGitConfig();
-    
-    // Escuchar evento para enfocar input
-    window.electronAPI.onFocusInput(() => {
-      if (inputRef.current) {
-        inputRef.current.focus();
-        inputRef.current.select();
+function deriveProjectNameFromPath(projectPath) {
+  if (!projectPath) return 'Proyecto';
+  const normalized = projectPath.replace(/[/\\]+$/, '');
+  const parts = normalized.split(/[/\\]/);
+  return parts[parts.length - 1] || 'Proyecto';
+}
+
+function formatGitProgress(progress) {
+  if (!progress) return null;
+  const stage = progress.stage || progress.method || 'git';
+  const percent = typeof progress.progress === 'number' ? `${Math.round(progress.progress)}%` : null;
+  const counters =
+    typeof progress.processed === 'number' && typeof progress.total === 'number'
+      ? `${progress.processed}/${progress.total}`
+      : null;
+  return [stage, percent, counters].filter(Boolean).join(' · ');
+}
+
+function formatStatus(status) {
+  if (!status || status.error) return null;
+  const parts = [];
+  parts.push(`Rama: ${status.current || '-'}`);
+  if (status.tracking) parts.push(`Tracking: ${status.tracking}`);
+  if (typeof status.ahead === 'number' && typeof status.behind === 'number') {
+    parts.push(`Ahead/Behind: ${status.ahead}/${status.behind}`);
+  }
+  const counts = [
+    status.modified?.length ? `Modificados: ${status.modified.length}` : null,
+    status.created?.length ? `Nuevos: ${status.created.length}` : null,
+    status.deleted?.length ? `Borrados: ${status.deleted.length}` : null,
+    status.not_added?.length ? `No agregados: ${status.not_added.length}` : null,
+    status.conflicted?.length ? `Conflictos: ${status.conflicted.length}` : null,
+  ].filter(Boolean);
+  if (counts.length) parts.push(counts.join(' · '));
+  if (status.files?.length) {
+    const lines = status.files.slice(0, 12).map((f) => `- ${f.path}`);
+    const more = status.files.length > 12 ? `\n… +${status.files.length - 12} más` : '';
+    parts.push(`\nCambios:\n${lines.join('\n')}${more}`);
+  }
+  return parts.join('\n');
+}
+
+function buildActions({ gitConfigured }) {
+  return [
+    {
+      id: 'open-editor',
+      label: 'Abrir en editor',
+      description: 'Abre este proyecto en un editor instalado (VS Code, IntelliJ, etc.).',
+      kind: 'navigate',
+      to: LauncherViews.EDITORS,
+    },
+    {
+      id: 'pull',
+      label: 'Pull',
+      description: 'Trae cambios del remoto (git pull).',
+      kind: 'execute',
+    },
+    {
+      id: 'push',
+      label: 'Push',
+      description: 'Envía commits al remoto (git push).',
+      kind: 'execute',
+    },
+    {
+      id: 'commit-flow',
+      label: 'Commit + Push + Sync',
+      description: 'Flujo guiado: staging selectivo → mensaje → push → merge/rebase opcional.',
+      kind: 'execute',
+    },
+    {
+      id: 'branch-from',
+      label: 'Crear rama desde otra',
+      description: 'Flujo guiado: elegir base → nombre → crear (checkout -b).',
+      kind: 'execute',
+    },
+    {
+      id: 'branches',
+      label: 'Cambiar rama',
+      description: 'Lista ramas y hace checkout.',
+      kind: 'navigate',
+      to: LauncherViews.BRANCHES,
+    },
+    {
+      id: 'status',
+      label: 'Ver estado',
+      description: 'Muestra un resumen de cambios locales.',
+      kind: 'execute',
+    },
+    {
+      id: 'stash',
+      label: 'Stash',
+      description: 'Guarda temporalmente cambios (pendiente).',
+      kind: 'execute',
+      disabled: true,
+    },
+    {
+      id: 'git-config',
+      label: 'Configurar Git',
+      description: gitConfigured
+        ? 'Revisar identidad global y SSH.'
+        : 'Git no está listo. Abre el asistente de configuración.',
+      kind: 'overlay',
+    },
+  ];
+}
+
+function formatGitErrorMessage(error) {
+  const raw = (error?.message || '').toString();
+  const msg = raw.replace(/^Error\s+\w+:\s*/i, '');
+  const lower = msg.toLowerCase();
+
+  if (
+    lower.includes('would be overwritten') ||
+    lower.includes('local changes') ||
+    lower.includes('committed your changes') ||
+    lower.includes('stashed your changes')
+  ) {
+    return 'No se puede continuar: tienes cambios sin commit. Haz commit o stash antes de continuar.';
+  }
+
+  if (lower.includes('conflict') || lower.includes('merge conflict') || lower.includes('unmerged')) {
+    return 'Hay conflictos. Resuélvelos en el repositorio y vuelve a intentar.';
+  }
+
+  if (lower.includes('rebase in progress') || lower.includes('cannot rebase') || lower.includes('could not apply')) {
+    return 'Rebase interrumpido o con conflictos. Resuelve conflictos y continúa/aborta el rebase desde la terminal.';
+  }
+
+  if (lower.includes('nothing to commit')) {
+    return 'No hay cambios para commitear.';
+  }
+
+  return msg || 'Error';
+}
+
+function isNoUpstreamPushError(error) {
+  const msg = (error?.message || '').toString().toLowerCase();
+  return (
+    msg.includes('has no upstream branch') ||
+    msg.includes('set the remote as upstream') ||
+    msg.includes('set-upstream') ||
+    msg.includes('--set-upstream') ||
+    msg.includes('no upstream') ||
+    msg.includes('the current branch') && msg.includes('has no remote')
+  );
+}
+
+export default function App() {
+  const [state, dispatch] = useReducer(launcherReducer, undefined, createInitialLauncherState);
+  const [focusKey, setFocusKey] = useState(0);
+
+  const filteredProjects = useMemo(() => {
+    const f = state.filter.trim().toLowerCase();
+    const base = state.projects || [];
+    const filtered = f
+      ? base.filter(
+          (p) =>
+            p.name.toLowerCase().includes(f) ||
+            p.path.toLowerCase().includes(f)
+        )
+      : base;
+    return [
+      ...filtered,
+      {
+        id: '__add_project__',
+        name: 'Añadir proyecto…',
+        path: 'Selecciona una carpeta para guardarla en la lista',
+        isAction: true,
+      },
+    ];
+  }, [state.projects, state.filter]);
+
+  const filteredProjectCount = useMemo(
+    () => filteredProjects.filter((p) => !p?.isAction).length,
+    [filteredProjects]
+  );
+
+  const gitConfigured = Boolean(state.gitConfig?.git?.installed && state.gitConfig?.config?.configured);
+
+  const actions = useMemo(() => buildActions({ gitConfigured }), [gitConfigured]);
+
+  const filteredActions = useMemo(() => {
+    const f = state.filter.trim().toLowerCase();
+    if (!f) return actions;
+    return actions.filter(
+      (a) =>
+        a.label.toLowerCase().includes(f) ||
+        a.description.toLowerCase().includes(f)
+    );
+  }, [actions, state.filter]);
+
+  const filteredBranches = useMemo(() => {
+    const f = state.filter.trim().toLowerCase();
+    const base = state.branches || [];
+    if (!f) return base;
+    return base.filter((b) => b.name.toLowerCase().includes(f));
+  }, [state.branches, state.filter]);
+
+  const filteredEditors = useMemo(() => {
+    const f = state.filter.trim().toLowerCase();
+    const base = state.editors || [];
+    if (!f) return base;
+    return base.filter(
+      (e) =>
+        e.name.toLowerCase().includes(f) ||
+        (e.execPath ? e.execPath.toLowerCase().includes(f) : false)
+    );
+  }, [state.editors, state.filter]);
+
+  const currentItems = useMemo(() => {
+    switch (state.view) {
+      case LauncherViews.PROJECTS:
+        return filteredProjects;
+      case LauncherViews.ACTIONS:
+        return filteredActions;
+      case LauncherViews.BRANCHES:
+        return filteredBranches;
+      case LauncherViews.EDITORS:
+        return filteredEditors;
+      case LauncherViews.COMMIT_STAGE:
+        return buildStageItems(state.commitFlow);
+      case LauncherViews.COMMIT_MESSAGE:
+        return buildConfirmItems(state.commitFlow);
+      case LauncherViews.COMMIT_SYNC_CONFIRM:
+        return buildSyncConfirmItems(state.commitFlow);
+      case LauncherViews.COMMIT_SYNC_BRANCH:
+        return buildSyncBranchItems(state.commitFlow);
+      case LauncherViews.COMMIT_SYNC_METHOD:
+        return buildSyncMethodItems(state.commitFlow);
+      case LauncherViews.BRANCH_FROM_BASE:
+        return buildBaseBranchItems(state.branchFlow);
+      case LauncherViews.BRANCH_FROM_NAME: {
+        const base = normalizeBaseBranch(state.branchFlow);
+        const name = state.branchFlow?.newBranchName ?? '';
+        const validation = validateNewBranchName(name);
+        const disabled = !base || !validation.ok;
+        return [
+          {
+            id: '__create_branch__',
+            kind: 'action',
+            label: 'Crear rama',
+            description: !base
+              ? 'Selecciona una rama base'
+              : validation.ok
+                ? `${base} → ${name.trim()}`
+                : validation.reason,
+            disabled,
+          },
+        ];
       }
-    });
-    
-    // Escuchar evento para verificar configuración Git
-    window.electronAPI.onCheckGitConfig(() => {
-      checkGitConfig();
-    });
-    
-    return () => {
-      window.electronAPI.removeFocusInputListener();
-      window.electronAPI.removeCheckGitConfigListener();
-    };
+      default:
+        return [];
+    }
+  }, [
+    state.view,
+    filteredProjects,
+    filteredActions,
+    filteredBranches,
+    filteredEditors,
+    state.commitFlow,
+    state.branchFlow,
+  ]);
+
+  const safeSelectedIndex = useMemo(
+    () => clampIndex(state.selectedIndex, currentItems.length),
+    [state.selectedIndex, currentItems.length]
+  );
+
+  const selectedItem = currentItems[safeSelectedIndex] ?? null;
+
+  const headerTitle = useMemo(() => {
+    if (state.view === LauncherViews.PROJECTS) return `Proyectos (${filteredProjectCount})`;
+    if (state.view === LauncherViews.ACTIONS) return `Acciones (${filteredActions.length})`;
+    if (state.view === LauncherViews.BRANCHES) return `Ramas (${filteredBranches.length})`;
+    if (state.view === LauncherViews.EDITORS) return `Editores (${filteredEditors.length})`;
+    if (state.view === LauncherViews.COMMIT_STAGE) return 'Commit (1/5) · Selección de archivos';
+    if (state.view === LauncherViews.COMMIT_MESSAGE) return 'Commit (2/5) · Mensaje';
+    if (state.view === LauncherViews.COMMIT_SYNC_CONFIRM) return 'Sync (3/5) · Actualizar con otra rama';
+    if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) return 'Sync (4/5) · Seleccionar rama';
+    if (state.view === LauncherViews.COMMIT_SYNC_METHOD) return 'Sync (5/5) · Merge o Rebase';
+    if (state.view === LauncherViews.BRANCH_FROM_BASE) return 'Nueva rama (1/3) · Rama base';
+    if (state.view === LauncherViews.BRANCH_FROM_NAME) return 'Nueva rama (2/3) · Nombre';
+    return 'Launcher';
+  }, [state.view, filteredProjectCount, filteredActions.length, filteredBranches.length, filteredEditors.length]);
+
+  const headerSubtitle = useMemo(() => {
+    const project = state.selectedProject;
+    if (!project) return null;
+    if (state.view === LauncherViews.PROJECTS) return null;
+    return state.currentBranch ? `${project.name} • ${state.currentBranch}` : project.name;
+  }, [state.view, state.selectedProject, state.currentBranch]);
+
+  const navHint = useMemo(() => {
+    if (state.view === LauncherViews.COMMIT_STAGE) {
+      return '↑ ↓ navegar • Enter marcar/acción • Esc volver';
+    }
+    if (state.view === LauncherViews.COMMIT_MESSAGE) {
+      return 'Escribe mensaje • Enter confirmar • Esc volver';
+    }
+    if (state.view === LauncherViews.COMMIT_SYNC_CONFIRM) {
+      return '↑ ↓ navegar • Enter elegir • Esc terminar';
+    }
+    if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) {
+      return 'Filtra ramas • ↑ ↓ navegar • Enter elegir • Esc volver';
+    }
+    if (state.view === LauncherViews.COMMIT_SYNC_METHOD) {
+      return '↑ ↓ navegar • Enter ejecutar • Esc volver';
+    }
+    if (state.view === LauncherViews.BRANCH_FROM_BASE) {
+      return 'Filtra ramas • ↑ ↓ navegar • Enter elegir base • Esc volver';
+    }
+    if (state.view === LauncherViews.BRANCH_FROM_NAME) {
+      return 'Escribe nombre • Enter crear • Esc volver';
+    }
+    return '↑ ↓ navegar • Enter seleccionar • Esc volver';
+  }, [state.view]);
+
+  const showNoProjectResults = useMemo(() => {
+    if (state.view !== LauncherViews.PROJECTS) return false;
+    if (!state.filter.trim()) return false;
+    return filteredProjectCount === 0;
+  }, [state.view, state.filter, filteredProjectCount]);
+
+  const runWithFeedback = useCallback(async (label, fn) => {
+    dispatch({ type: LauncherActionTypes.SET_BUSY, busy: true });
+    dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `Ejecutando: ${label}`, messageType: 'info' });
+    dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+    try {
+      const result = await fn();
+      if (result && typeof result === 'object' && result.error) {
+        throw new Error(result.error);
+      }
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ ${label} completado`, messageType: 'success' });
+      return result;
+    } catch (error) {
+      dispatch({
+        type: LauncherActionTypes.SET_MESSAGE,
+        message: `❌ ${label}: ${error?.message || 'Error'}`,
+        messageType: 'error',
+      });
+      return null;
+    } finally {
+      dispatch({ type: LauncherActionTypes.SET_BUSY, busy: false });
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+    }
   }, []);
 
-  // Filtrar proyectos según input
-  useEffect(() => {
-    if (!inputValue.trim()) {
-      setFilteredProjects(projects.slice(0, 5));
+  const applyCommitFlow = useCallback(
+    (event) => {
+      const next = commitFlowReducer(state.commitFlow, event);
+      dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: next });
+    },
+    [state.commitFlow]
+  );
+
+  const applyBranchFlow = useCallback(
+    (event) => {
+      const next = branchFlowReducer(state.branchFlow, event);
+      dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: next });
+    },
+    [state.branchFlow]
+  );
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const projects = await dbService.listProjects();
+      dispatch({ type: LauncherActionTypes.SET_PROJECTS, projects });
+    } catch (error) {
+      dispatch({
+        type: LauncherActionTypes.SET_MESSAGE,
+        message: `❌ Error cargando proyectos: ${error?.message || 'Error'}`,
+        messageType: 'error',
+      });
+    }
+  }, []);
+
+  const loadGitConfig = useCallback(async () => {
+    try {
+      const report = await gitService.checkGitConfig();
+      dispatch({ type: LauncherActionTypes.SET_GIT_CONFIG, gitConfig: report });
+    } catch (error) {
+      dispatch({
+        type: LauncherActionTypes.SET_MESSAGE,
+        message: `❌ Error verificando Git: ${error?.message || 'Error'}`,
+        messageType: 'error',
+      });
+    }
+  }, []);
+
+  const enterProject = useCallback(
+    async (project) => {
+      if (!project) return;
+      dispatch({ type: LauncherActionTypes.SET_SELECTED_PROJECT, project });
+      dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+      dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      gitService
+        .getStatus(project.path)
+        .then((status) => {
+          if (!status || status.error) return;
+          dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: status.current ?? null });
+        })
+        .catch(() => null);
+    },
+    []
+  );
+
+  const openAddProject = useCallback(async () => {
+    const folderPath = await dbService.openDirectoryDialog();
+    if (!folderPath) return;
+    const name = deriveProjectNameFromPath(folderPath);
+    const result = await dbService.addProject({ name, path: folderPath });
+    if (result && result.error) throw new Error(result.error);
+    await loadProjects();
+  }, [loadProjects]);
+
+  const enterBranches = useCallback(async () => {
+    const project = state.selectedProject;
+    if (!project) return;
+    dispatch({ type: LauncherActionTypes.SET_BRANCHES, branches: [] });
+    dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+    dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCHES });
+    await runWithFeedback('Cargando ramas', async () => {
+      const info = await gitService.getBranches(project.path);
+      if (info && info.error) throw new Error(info.error);
+      const current = info?.current;
+      const all = Array.isArray(info?.branches) ? info.branches : [];
+      const branches = all.map((name) => ({ name, current: name === current }));
+      dispatch({ type: LauncherActionTypes.SET_BRANCHES, branches });
+      dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: current ?? null });
+      return info;
+    });
+  }, [state.selectedProject, runWithFeedback]);
+
+  const enterEditors = useCallback(async () => {
+    const project = state.selectedProject;
+    if (!project) return;
+    dispatch({ type: LauncherActionTypes.SET_EDITORS, editors: [] });
+    dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+    dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.EDITORS });
+    await runWithFeedback('Buscando editores', async () => {
+      const editors = await editorsService.listEditors();
+      dispatch({ type: LauncherActionTypes.SET_EDITORS, editors });
+      return { success: true };
+    });
+  }, [state.selectedProject, runWithFeedback]);
+
+  const goBack = useCallback(() => {
+    if (state.busy) return;
+    if (state.statusText) {
+      dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
       return;
     }
-    
-    const filtered = projects.filter(project =>
-      project.name.toLowerCase().includes(inputValue.toLowerCase()) ||
-      project.path.toLowerCase().includes(inputValue.toLowerCase())
-    ).slice(0, 8);
-    
-    setFilteredProjects(filtered);
-    setSelectedIndex(0);
-  }, [inputValue, projects]);
+    if (state.view === LauncherViews.COMMIT_STAGE) {
+      dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      return;
+    }
+    if (state.view === LauncherViews.COMMIT_MESSAGE) {
+      applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.STAGE });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_STAGE });
+      return;
+    }
+    if (state.view === LauncherViews.COMMIT_SYNC_CONFIRM) {
+      dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      return;
+    }
+    if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) {
+      applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_CONFIRM });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_CONFIRM });
+      return;
+    }
+    if (state.view === LauncherViews.COMMIT_SYNC_METHOD) {
+      applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_BRANCH });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_BRANCH });
+      return;
+    }
+    if (state.view === LauncherViews.BRANCH_FROM_BASE) {
+      dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      return;
+    }
+    if (state.view === LauncherViews.BRANCH_FROM_NAME) {
+      applyBranchFlow({ type: 'SET_STEP', step: BranchFlowSteps.BASE });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCH_FROM_BASE });
+      return;
+    }
+    if (state.view === LauncherViews.BRANCHES) {
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      return;
+    }
+    if (state.view === LauncherViews.EDITORS) {
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      return;
+    }
+    if (state.view === LauncherViews.ACTIONS) {
+      dispatch({ type: LauncherActionTypes.RESET_CONTEXT });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.PROJECTS });
+      return;
+    }
+    if (state.view === LauncherViews.PROJECTS) {
+      dispatch({ type: LauncherActionTypes.SET_FILTER, filter: '' });
+      return;
+    }
+  }, [state.view, state.busy, state.statusText, applyCommitFlow, applyBranchFlow]);
 
-  // Manejar teclado
+  const executeAction = useCallback(
+    async (action) => {
+      const project = state.selectedProject;
+      if (!project) return;
+
+      if (action.id === 'pull') {
+        dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+        await runWithFeedback('Pull', async () => gitService.pull(project.path));
+        return;
+      }
+
+      if (action.id === 'push') {
+        dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+        await runWithFeedback('Push', async () => gitService.push(project.path));
+        return;
+      }
+
+      if (action.id === 'status') {
+        const status = await runWithFeedback('Estado', async () => gitService.getStatus(project.path));
+        const text = formatStatus(status);
+        dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: text });
+        dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: status?.current ?? null });
+        return;
+      }
+
+      if (action.id === 'commit-flow') {
+        dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+        const status = await runWithFeedback('Cargando cambios', async () => gitService.getStatus(project.path));
+        if (!status) return;
+        const flow = createCommitFlowFromStatus(status);
+        dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: flow });
+        dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: status?.current ?? null });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_STAGE });
+        return;
+      }
+
+      if (action.id === 'branch-from') {
+        dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+        const initialFlow = createBranchFlow();
+        dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: initialFlow });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCH_FROM_BASE });
+        const info = await runWithFeedback('Cargando ramas', async () => {
+          await gitService.fetch(project.path);
+          return gitService.getBranchesAll(project.path);
+        });
+        if (!info) return;
+        const loadedFlow = branchFlowReducer(initialFlow, { type: 'SET_ALL_BRANCHES', branches: info.branches });
+        dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: loadedFlow });
+        dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: info?.current ?? null });
+        return;
+      }
+
+      if (action.id === 'git-config') {
+        dispatch({ type: LauncherActionTypes.SET_SHOW_GIT_WIZARD, show: true });
+        return;
+      }
+
+      dispatch({
+        type: LauncherActionTypes.SET_MESSAGE,
+        message: `ℹ ${action.label}: pendiente`,
+        messageType: 'info',
+      });
+    },
+    [state.selectedProject, runWithFeedback]
+  );
+
+  const executeBranchCheckout = useCallback(
+    async (branch) => {
+      const project = state.selectedProject;
+      if (!project || !branch) return;
+      dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
+      const result = await runWithFeedback(`Checkout ${branch.name}`, async () =>
+        gitService.checkoutBranch(project.path, branch.name)
+      );
+      if (result) {
+        dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: branch.name });
+        await enterBranches();
+      }
+    },
+    [state.selectedProject, runWithFeedback, enterBranches]
+  );
+
+  const onEnterItem = useCallback(async (item, view) => {
+    if (state.busy) return;
+    if (!item) return;
+
+    if (view === LauncherViews.PROJECTS) {
+      if (item.isAction) {
+        await runWithFeedback('Añadir proyecto', openAddProject);
+        return;
+      }
+      await enterProject(item);
+      return;
+    }
+
+    if (view === LauncherViews.ACTIONS) {
+      if (item.disabled) return;
+      if (item.kind === 'navigate') {
+        if (item.to === LauncherViews.BRANCHES) {
+          await enterBranches();
+          return;
+        }
+        if (item.to === LauncherViews.EDITORS) {
+          await enterEditors();
+          return;
+        }
+      }
+      await executeAction(item);
+      return;
+    }
+
+    if (view === LauncherViews.COMMIT_STAGE) {
+      if (!state.commitFlow) return;
+      if (item.id === '__toggle_all__') {
+        applyCommitFlow({ type: 'TOGGLE_ALL' });
+        return;
+      }
+      if (item.id === '__continue__') {
+        if (item.disabled) return;
+        applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.MESSAGE });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_MESSAGE });
+        return;
+      }
+      if (item.kind === 'file' && item.path) {
+        applyCommitFlow({ type: 'TOGGLE_FILE', path: item.path });
+      }
+      return;
+    }
+
+    if (view === LauncherViews.COMMIT_MESSAGE) {
+      const project = state.selectedProject;
+      if (!project || !state.commitFlow) return;
+      if (item.disabled) return;
+      if (item.id !== '__confirm_commit__') return;
+
+      const selectedFiles = getSelectedFiles(state.commitFlow);
+      const message = (state.commitFlow.commitMessage || '').trim();
+      if (!selectedFiles.length || !message) return;
+
+      dispatch({ type: LauncherActionTypes.SET_BUSY, busy: true });
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: 'Commit + Push…', messageType: 'info' });
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+
+      try {
+        const commitResult = await gitService.commit(project.path, message, selectedFiles);
+        if (commitResult && commitResult.error) throw new Error(commitResult.error);
+
+        try {
+          const pushResult = await gitService.push(project.path);
+          if (pushResult && pushResult.error) throw new Error(pushResult.error);
+        } catch (error) {
+          if (!isNoUpstreamPushError(error)) throw error;
+          const branchName = state.commitFlow.currentBranch || state.currentBranch;
+          if (!branchName) throw error;
+          const pushUpResult = await gitService.pushUpstream(project.path, branchName, 'origin');
+          if (pushUpResult && pushUpResult.error) throw new Error(pushUpResult.error);
+        }
+
+        dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: '✔ Commit + Push completado', messageType: 'success' });
+        applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_CONFIRM });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_CONFIRM });
+      } catch (error) {
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ Commit + Push: ${formatGitErrorMessage(error)}`,
+          messageType: 'error',
+        });
+      } finally {
+        dispatch({ type: LauncherActionTypes.SET_BUSY, busy: false });
+        dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      }
+      return;
+    }
+
+    if (view === LauncherViews.COMMIT_SYNC_CONFIRM) {
+      const project = state.selectedProject;
+      if (!project || !state.commitFlow) return;
+      if (item.id === '__sync_no__') {
+        dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: null });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+        return;
+      }
+      if (item.id !== '__sync_yes__') return;
+
+      dispatch({ type: LauncherActionTypes.SET_BUSY, busy: true });
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: 'Cargando ramas…', messageType: 'info' });
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      try {
+        await gitService.fetch(project.path);
+        const info = await gitService.getBranchesAll(project.path);
+        if (info && info.error) throw new Error(info.error);
+        applyCommitFlow({ type: 'SET_SYNC_CHOICE', value: true });
+        applyCommitFlow({ type: 'SET_BRANCHES_ALL', branches: info.branches });
+        applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_BRANCH });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_BRANCH });
+      } catch (error) {
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ Cargando ramas: ${formatGitErrorMessage(error)}`,
+          messageType: 'error',
+        });
+      } finally {
+        dispatch({ type: LauncherActionTypes.SET_BUSY, busy: false });
+        dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      }
+      return;
+    }
+
+    if (view === LauncherViews.COMMIT_SYNC_BRANCH) {
+      if (!state.commitFlow) return;
+      if (item.kind !== 'branch') return;
+      applyCommitFlow({ type: 'SELECT_SYNC_BRANCH', branch: item.branch });
+      applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_METHOD });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_METHOD });
+      return;
+    }
+
+    if (view === LauncherViews.COMMIT_SYNC_METHOD) {
+      const project = state.selectedProject;
+      if (!project || !state.commitFlow) return;
+      const branch = normalizeSelectedSyncBranch(state.commitFlow);
+      if (!branch) return;
+
+      if (item.id !== '__merge__' && item.id !== '__rebase__') return;
+      const label = item.id === '__merge__' ? 'Merge' : 'Rebase';
+
+      dispatch({ type: LauncherActionTypes.SET_BUSY, busy: true });
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `Ejecutando: ${label}…`, messageType: 'info' });
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      try {
+        const result =
+          item.id === '__merge__'
+            ? await gitService.merge(project.path, branch)
+            : await gitService.rebase(project.path, branch);
+        if (result && result.error) throw new Error(result.error);
+        dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ ${label} completado`, messageType: 'success' });
+        dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: null });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      } catch (error) {
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ ${label}: ${formatGitErrorMessage(error)}`,
+          messageType: 'error',
+        });
+      } finally {
+        dispatch({ type: LauncherActionTypes.SET_BUSY, busy: false });
+        dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      }
+      return;
+    }
+
+    if (view === LauncherViews.BRANCH_FROM_BASE) {
+      if (!state.branchFlow) return;
+      if (item.kind !== 'branch') return;
+      applyBranchFlow({ type: 'SELECT_BASE_BRANCH', branch: item.branch });
+      applyBranchFlow({ type: 'SET_STEP', step: BranchFlowSteps.NAME });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCH_FROM_NAME });
+      return;
+    }
+
+    if (view === LauncherViews.BRANCH_FROM_NAME) {
+      const project = state.selectedProject;
+      if (!project || !state.branchFlow) return;
+      if (item.disabled) return;
+      if (item.id !== '__create_branch__') return;
+      const base = normalizeBaseBranch(state.branchFlow);
+      const name = (state.branchFlow.newBranchName || '').trim();
+      const validation = validateNewBranchName(name);
+      if (!base || !validation.ok) return;
+
+      dispatch({ type: LauncherActionTypes.SET_BUSY, busy: true });
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: 'Creando rama…', messageType: 'info' });
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      try {
+        const result = await gitService.createBranchFrom(project.path, name, base);
+        if (result && result.error) throw new Error(result.error);
+        dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ Rama creada: ${name}`, messageType: 'success' });
+        dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: name });
+        dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: null });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      } catch (error) {
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ Crear rama: ${formatGitErrorMessage(error)}`,
+          messageType: 'error',
+        });
+      } finally {
+        dispatch({ type: LauncherActionTypes.SET_BUSY, busy: false });
+        dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      }
+      return;
+    }
+
+    if (view === LauncherViews.BRANCHES) {
+      await executeBranchCheckout(item);
+      return;
+    }
+
+    if (view === LauncherViews.EDITORS) {
+      const project = state.selectedProject;
+      if (!project) return;
+      const result = await runWithFeedback(`Abrir en ${item.name}`, async () =>
+        editorsService.openProjectInEditor({ editor: item, projectPath: project.path })
+      );
+      if (result && result.success) {
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      }
+      return;
+    }
+  }, [
+    state.busy,
+    state.selectedProject,
+    state.currentBranch,
+    state.commitFlow,
+    state.branchFlow,
+    enterProject,
+    runWithFeedback,
+    openAddProject,
+    enterBranches,
+    enterEditors,
+    executeAction,
+    executeBranchCheckout,
+    applyCommitFlow,
+    applyBranchFlow,
+  ]);
+
+  const onEnter = useCallback(async () => {
+    await onEnterItem(selectedItem, state.view);
+  }, [onEnterItem, selectedItem, state.view]);
+
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) {
+      dispatch({
+        type: LauncherActionTypes.SET_MESSAGE,
+        message: 'Modo preview: funciones de Electron deshabilitadas.',
+        messageType: 'info',
+      });
+      return;
+    }
+
+    loadProjects();
+    loadGitConfig();
+
+    api.onFocusInput(() => {
+      dispatch({ type: LauncherActionTypes.RESET_CONTEXT });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.PROJECTS });
+      setFocusKey((k) => k + 1);
+    });
+
+    api.onGitProgress((progress) => {
+      const formatted = formatGitProgress(progress);
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: formatted });
+    });
+
+    api.onCheckGitConfig(() => {
+      loadGitConfig();
+    });
+
+    return () => {
+      api.removeFocusInputListener();
+      api.removeGitProgressListener();
+      api.removeCheckGitConfigListener();
+    };
+  }, [loadProjects, loadGitConfig]);
+
   useEffect(() => {
     const handleKeyDown = (e) => {
-      switch (e.key) {
-        case 'ArrowDown':
-          e.preventDefault();
-          setSelectedIndex(prev => 
-            prev < filteredProjects.length - 1 ? prev + 1 : prev
-          );
-          break;
-          
-        case 'ArrowUp':
-          e.preventDefault();
-          setSelectedIndex(prev => prev > 0 ? prev - 1 : prev);
-          break;
-          
-        case 'Enter':
-          e.preventDefault();
-          if (filteredProjects[selectedIndex]) {
-            handleProjectSelect(filteredProjects[selectedIndex]);
-          } else if (inputValue.startsWith('add ')) {
-            handleAddCommand();
-          }
-          break;
-          
-        case 'Escape':
-          e.preventDefault();
-          setInputValue('');
-          break;
+      const isInput = e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA';
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        goBack();
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
+        if (isInput) e.preventDefault();
+      }
+
+      if (state.busy) return;
+
+      if (e.key === 'ArrowDown') {
+        dispatch({
+          type: LauncherActionTypes.SET_SELECTED_INDEX,
+          selectedIndex: clampIndex(safeSelectedIndex + 1, currentItems.length),
+        });
+        return;
+      }
+
+      if (e.key === 'ArrowUp') {
+        dispatch({
+          type: LauncherActionTypes.SET_SELECTED_INDEX,
+          selectedIndex: clampIndex(safeSelectedIndex - 1, currentItems.length),
+        });
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        onEnter();
       }
     };
-    
+
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [filteredProjects, selectedIndex, inputValue]);
+  }, [state.busy, safeSelectedIndex, currentItems.length, onEnter, goBack]);
 
-  const loadProjects = async () => {
-    try {
-      const projectsList = await window.electronAPI.listProjects();
-      setProjects(projectsList);
-    } catch (error) {
-      console.error('Error cargando proyectos:', error);
-    } finally {
-      setLoading(false);
+  const onHoverIndex = useCallback((index) => {
+    if (state.busy) return;
+    dispatch({ type: LauncherActionTypes.SET_SELECTED_INDEX, selectedIndex: index });
+  }, [state.busy]);
+
+  const onSelectIndex = useCallback(
+    async (index) => {
+      if (state.busy) return;
+      dispatch({ type: LauncherActionTypes.SET_SELECTED_INDEX, selectedIndex: index });
+      const item = currentItems[index];
+      if (!item) return;
+      await onEnterItem(item, state.view);
+    },
+    [state.busy, currentItems, onEnterItem, state.view]
+  );
+
+  const mainPane = useMemo(() => {
+    if (state.view === LauncherViews.PROJECTS) {
+      return (
+        <ProjectList
+          projects={filteredProjects}
+          selectedIndex={safeSelectedIndex}
+          onHoverIndex={onHoverIndex}
+          onSelectIndex={onSelectIndex}
+        />
+      );
     }
-  };
 
-  const checkGitConfig = async () => {
-    try {
-      const config = await window.electronAPI.checkGitConfig();
-      setGitConfig(config);
-      
-      // Mostrar advertencia si Git no está configurado
-      if (!config.git?.installed || !config.config?.configured) {
-        setTimeout(() => {
-          setMessage('⚠️ Git no está configurado. Usa "config" para configurarlo.');
-        }, 1000);
+    if (state.view === LauncherViews.ACTIONS) {
+      return (
+        <ActionList
+          actions={filteredActions}
+          selectedIndex={safeSelectedIndex}
+          onHoverIndex={onHoverIndex}
+          onSelectIndex={onSelectIndex}
+        />
+      );
+    }
+
+    if (
+      state.view === LauncherViews.COMMIT_STAGE ||
+      state.view === LauncherViews.COMMIT_MESSAGE ||
+      state.view === LauncherViews.COMMIT_SYNC_CONFIRM ||
+      state.view === LauncherViews.COMMIT_SYNC_BRANCH ||
+      state.view === LauncherViews.COMMIT_SYNC_METHOD ||
+      state.view === LauncherViews.BRANCH_FROM_BASE ||
+      state.view === LauncherViews.BRANCH_FROM_NAME
+    ) {
+      const selectedByPath = state.commitFlow?.selectedByPath || {};
+      return (
+        <FlowList
+          items={currentItems}
+          selectedIndex={safeSelectedIndex}
+          onHoverIndex={onHoverIndex}
+          onSelectIndex={onSelectIndex}
+          renderRight={(item) => {
+            if (state.view === LauncherViews.COMMIT_STAGE && item.kind === 'file' && item.path) {
+              return selectedByPath[item.path] ? <span className="launcher-chip">✓</span> : null;
+            }
+            return null;
+          }}
+        />
+      );
+    }
+
+    if (state.view === LauncherViews.BRANCHES) {
+      return (
+        <BranchList
+          branches={filteredBranches}
+          selectedIndex={safeSelectedIndex}
+          onHoverIndex={onHoverIndex}
+          onSelectIndex={onSelectIndex}
+        />
+      );
+    }
+
+    if (state.view === LauncherViews.EDITORS) {
+      return (
+        <EditorList
+          editors={filteredEditors}
+          selectedIndex={safeSelectedIndex}
+          onHoverIndex={onHoverIndex}
+          onSelectIndex={onSelectIndex}
+        />
+      );
+    }
+
+    return null;
+  }, [
+    state.view,
+    filteredProjects,
+    filteredActions,
+    currentItems,
+    filteredBranches,
+    filteredEditors,
+    safeSelectedIndex,
+    onHoverIndex,
+    onSelectIndex,
+    state.commitFlow,
+  ]);
+
+  const headerInputValue = useMemo(() => {
+    if (state.view === LauncherViews.COMMIT_STAGE) return state.commitFlow?.fileQuery ?? '';
+    if (state.view === LauncherViews.COMMIT_MESSAGE) return state.commitFlow?.commitMessage ?? '';
+    if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) return state.commitFlow?.branchQuery ?? '';
+    if (state.view === LauncherViews.BRANCH_FROM_BASE) return state.branchFlow?.branchQuery ?? '';
+    if (state.view === LauncherViews.BRANCH_FROM_NAME) return state.branchFlow?.newBranchName ?? '';
+    return state.filter;
+  }, [state.view, state.filter, state.commitFlow, state.branchFlow]);
+
+  const headerPlaceholder = useMemo(() => {
+    if (state.view === LauncherViews.PROJECTS) return 'Buscar proyectos…';
+    if (state.view === LauncherViews.ACTIONS) return 'Buscar acciones…';
+    if (state.view === LauncherViews.BRANCHES) return 'Buscar ramas…';
+    if (state.view === LauncherViews.EDITORS) return 'Buscar editores…';
+    if (state.view === LauncherViews.COMMIT_STAGE) return 'Filtrar archivos…';
+    if (state.view === LauncherViews.COMMIT_MESSAGE) return 'Mensaje de commit…';
+    if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) return 'Filtrar ramas…';
+    if (state.view === LauncherViews.BRANCH_FROM_BASE) return 'Filtrar rama base…';
+    if (state.view === LauncherViews.BRANCH_FROM_NAME) return 'Nombre de la nueva rama…';
+    return 'Buscar…';
+  }, [state.view]);
+
+  const onChangeHeaderInput = useCallback(
+    (value) => {
+      if (state.view === LauncherViews.COMMIT_STAGE) {
+        applyCommitFlow({ type: 'SET_FILE_QUERY', value });
+        return;
       }
-    } catch (error) {
-      console.error('Error verificando configuración Git:', error);
-    }
-  };
-
-  const handleProjectSelect = async (project) => {
-    setMessage(`Proyecto seleccionado: ${project.name}`);
-    
-    // Aquí podríamos abrir el proyecto en el editor o terminal
-    // Por ahora solo mostramos un mensaje
-    setTimeout(() => setMessage(''), 3000);
-    setInputValue('');
-  };
-
-  const handleAddCommand = async () => {
-    const parts = inputValue.split(' ');
-    if (parts.length < 3) {
-      setMessage('Uso: add <nombre> <ruta>');
-      return;
-    }
-    
-    const name = parts[1];
-    const path = parts.slice(2).join(' ');
-    
-    try {
-      const result = await window.electronAPI.addProject({ name, path });
-      if (result.success) {
-        setMessage(`Proyecto "${name}" agregado`);
-        loadProjects();
-        setInputValue('');
-      } else {
-        setMessage(`Error: ${result.error}`);
+      if (state.view === LauncherViews.COMMIT_MESSAGE) {
+        applyCommitFlow({ type: 'SET_COMMIT_MESSAGE', value });
+        return;
       }
-    } catch (error) {
-      setMessage(`Error: ${error.message}`);
-    }
-  };
-
-  const handleAddProject = async () => {
-    if (!newProject.name || !newProject.path) {
-      setMessage('Nombre y ruta son requeridos');
-      return;
-    }
-    
-    try {
-      const result = await window.electronAPI.addProject(newProject);
-      if (result.success) {
-        setMessage(`Proyecto "${newProject.name}" agregado`);
-        setNewProject({ name: '', path: '' });
-        setShowAddProject(false);
-        loadProjects();
-      } else {
-        setMessage(`Error: ${result.error}`);
+      if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) {
+        applyCommitFlow({ type: 'SET_BRANCH_QUERY', value });
+        return;
       }
-    } catch (error) {
-      setMessage(`Error: ${error.message}`);
-    }
-  };
-
-  const handleBrowsePath = async () => {
-    try {
-      const path = await window.electronAPI.openDirectoryDialog();
-      if (path) {
-        setNewProject(prev => ({ ...prev, path }));
+      if (state.view === LauncherViews.BRANCH_FROM_BASE) {
+        applyBranchFlow({ type: 'SET_BRANCH_QUERY', value });
+        return;
       }
-    } catch (error) {
-      console.error('Error seleccionando directorio:', error);
-    }
-  };
-
-  const handleRemoveProject = async (projectId) => {
-    if (!confirm('¿Eliminar este proyecto?')) return;
-    
-    try {
-      const result = await window.electronAPI.removeProject(projectId);
-      if (result.success) {
-        setMessage('Proyecto eliminado');
-        loadProjects();
+      if (state.view === LauncherViews.BRANCH_FROM_NAME) {
+        applyBranchFlow({ type: 'SET_NEW_BRANCH_NAME', value });
+        return;
       }
-    } catch (error) {
-      setMessage(`Error: ${error.message}`);
-    }
-  };
-
-  const handleConfigCommand = () => {
-    setShowConfigWizard(true);
-    setInputValue('');
-  };
-
-  // Verificar si el input es un comando
-  const isCommand = (input) => {
-    const commands = ['add', 'config', 'projects', 'branches', 'status', 'commit', 'push'];
-    const firstWord = input.split(' ')[0];
-    return commands.includes(firstWord);
-  };
+      dispatch({ type: LauncherActionTypes.SET_FILTER, filter: value });
+    },
+    [state.view, applyCommitFlow, applyBranchFlow]
+  );
 
   return (
-    <div className="app">
-      {/* Header */}
-      <div className="header">
-        <div className="header-left">
-          <Terminal size={20} />
-          <span className="app-name">Git Manage</span>
-          {gitConfig && (!gitConfig.git?.installed || !gitConfig.config?.configured) && (
-            <button 
-              className="config-warning"
-              onClick={() => setShowConfigWizard(true)}
-              title="Git no configurado - Haz clic para configurar"
-            >
-              <AlertCircle size={16} />
-              <span>Configurar Git</span>
-            </button>
-          )}
-        </div>
-        <div className="header-right">
-          <button 
-            className="icon-button"
-            onClick={() => setShowConfigWizard(true)}
-            title="Configurar Git"
-          >
-            <Settings size={18} />
-          </button>
-          <button 
-            className="icon-button"
-            onClick={() => setShowAddProject(true)}
-            title="Agregar proyecto"
-          >
-            <Plus size={18} />
-          </button>
+    <div className="launcher-app">
+      <LauncherHeader
+        view={state.view}
+        title={headerTitle}
+        subtitle={headerSubtitle}
+        filterValue={headerInputValue}
+        onChangeFilter={onChangeHeaderInput}
+        busy={state.busy}
+        focusKey={focusKey}
+        placeholder={headerPlaceholder}
+      />
+
+      <div className="launcher-body">
+        <div className="launcher-main">
+          {mainPane}
+          {showNoProjectResults ? <div className="launcher-no-results">No results</div> : null}
         </div>
       </div>
 
-      {/* Input principal */}
-      <div className="input-container">
-        <Search className="search-icon" size={20} />
-        <input
-          ref={inputRef}
-          type="text"
-          className="main-input"
-          placeholder="Escribe un comando (config, add, projects, branches...) o busca proyectos..."
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          autoFocus
-        />
-      </div>
-
-      {/* Mensajes */}
-      {message && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="message"
-        >
-          {message}
-        </motion.div>
-      )}
-
-      {/* Lista de proyectos */}
-      <AnimatePresence>
-        {filteredProjects.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="projects-list"
-          >
-            {filteredProjects.map((project, index) => (
-              <motion.div
-                key={project.id}
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: index * 0.05 }}
-                className={`project-item ${selectedIndex === index ? 'selected' : ''}`}
-                onClick={() => handleProjectSelect(project)}
-                onMouseEnter={() => setSelectedIndex(index)}
+      {state.statusText ? (
+        <div className="modal-overlay" onClick={() => dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null })}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="wizard-title">Estado de Git</div>
+              <button 
+                className="close-button"
+                onClick={() => dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null })}
+                title="Cerrar (Esc)"
               >
-                <div className="project-info">
-                  <div className="project-name">
-                    <FolderOpen size={16} />
-                    <span>{project.name}</span>
-                  </div>
-                  <div className="project-path">{project.path}</div>
-                </div>
-                <div className="project-actions">
-                  <button
-                    className="action-button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRemoveProject(project.id);
-                    }}
-                    title="Eliminar proyecto"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                  <ChevronRight size={16} />
-                </div>
-              </motion.div>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Comandos sugeridos */}
-      <div className="suggestions">
-        <div className="suggestion-title">Comandos disponibles:</div>
-        <div className="suggestion-items">
-          <span 
-            className="suggestion-item highlight"
-            onClick={handleConfigCommand}
-            style={{ cursor: 'pointer' }}
-          >
-            config
-          </span>
-          <span className="suggestion-item">add &lt;nombre&gt; &lt;ruta&gt;</span>
-          <span className="suggestion-item">projects</span>
-          <span className="suggestion-item">branches</span>
-          <span className="suggestion-item">status</span>
-          <span className="suggestion-item">commit &lt;mensaje&gt;</span>
-          <span className="suggestion-item">push</span>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <pre className="launcher-status-modal">{state.statusText}</pre>
+            </div>
+          </div>
         </div>
-      </div>
+      ) : null}
 
-      {/* Modal agregar proyecto */}
-      <AnimatePresence>
-        {showAddProject && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="modal-overlay"
-            onClick={() => setShowAddProject(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="modal"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="modal-header">
-                <h3>Agregar Proyecto Git</h3>
-                <button 
-                  className="close-button"
-                  onClick={() => setShowAddProject(false)}
-                >
-                  <X size={20} />
-                </button>
-              </div>
-              
-              <div className="modal-body">
-                <div className="form-group">
-                  <label>Nombre del proyecto</label>
-                  <input
-                    type="text"
-                    value={newProject.name}
-                    onChange={(e) => setNewProject(prev => ({ ...prev, name: e.target.value }))}
-                    placeholder="Ej: mi-proyecto"
-                    className="form-input"
-                  />
-                </div>
-                
-                <div className="form-group">
-                  <label>Ruta del proyecto</label>
-                  <div className="path-input-group">
-                    <input
-                      type="text"
-                      value={newProject.path}
-                      onChange={(e) => setNewProject(prev => ({ ...prev, path: e.target.value }))}
-                      placeholder="/ruta/al/proyecto"
-                      className="form-input"
-                    />
-                    <button 
-                      className="browse-button"
-                      onClick={handleBrowsePath}
-                    >
-                      Buscar
-                    </button>
-                  </div>
-                </div>
-              </div>
-              
-              <div className="modal-footer">
-                <button 
-                  className="btn-secondary"
-                  onClick={() => setShowAddProject(false)}
-                >
-                  Cancelar
-                </button>
-                <button 
-                  className="btn-primary"
-                  onClick={handleAddProject}
-                  disabled={!newProject.name || !newProject.path}
-                >
-                  <Check size={16} />
-                  Agregar
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <div className="launcher-hint">{navHint}</div>
 
-      {/* Wizard de configuración Git */}
-      <AnimatePresence>
-        {showConfigWizard && (
-          <GitConfigWizard
-            onClose={() => setShowConfigWizard(false)}
-            onComplete={() => {
-              setShowConfigWizard(false);
-              setMessage('✅ Git configurado exitosamente');
-              checkGitConfig();
-            }}
-          />
-        )}
-      </AnimatePresence>
+      <FeedbackBar
+        busy={state.busy}
+        progress={state.progress}
+        message={state.message}
+        messageType={state.messageType}
+      />
+
+      {state.showGitWizard ? (
+        <GitConfigWizard onClose={() => dispatch({ type: LauncherActionTypes.SET_SHOW_GIT_WIZARD, show: false })} />
+      ) : null}
     </div>
   );
 }
 
-export default App;

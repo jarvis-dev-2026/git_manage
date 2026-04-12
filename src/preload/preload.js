@@ -9,10 +9,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
   // Git
   getBranches: (projectPath) => ipcRenderer.invoke('git:branches', projectPath),
+  getBranchesAll: (projectPath) => ipcRenderer.invoke('git:branches-all', projectPath),
   checkoutBranch: (projectPath, branch) => ipcRenderer.invoke('git:checkout', { projectPath, branch }),
   getStatus: (projectPath) => ipcRenderer.invoke('git:status', projectPath),
-  commit: (projectPath, message) => ipcRenderer.invoke('git:commit', { projectPath, message }),
+  add: (projectPath, files) => ipcRenderer.invoke('git:add', { projectPath, files }),
+  commit: (projectPath, message, files) => ipcRenderer.invoke('git:commit', { projectPath, message, files }),
   push: (projectPath) => ipcRenderer.invoke('git:push', projectPath),
+  pushUpstream: (projectPath, branchName, remote) =>
+    ipcRenderer.invoke('git:push-upstream', { projectPath, branchName, remote }),
+  pull: (projectPath) => ipcRenderer.invoke('git:pull', projectPath),
+  fetch: (projectPath) => ipcRenderer.invoke('git:fetch', projectPath),
+  merge: (projectPath, branch) => ipcRenderer.invoke('git:merge', { projectPath, branch }),
+  rebase: (projectPath, branch) => ipcRenderer.invoke('git:rebase', { projectPath, branch }),
+  createBranchFrom: (projectPath, newBranch, baseBranch) =>
+    ipcRenderer.invoke('git:create-branch-from', { projectPath, newBranch, baseBranch }),
+  
+  // Eventos Git Progreso
+  onGitProgress: (callback) => ipcRenderer.on('git:progress', (_event, value) => callback(value)),
+  removeGitProgressListener: () => ipcRenderer.removeAllListeners('git:progress'),
   
   // Configuración Git
   checkGitConfig: () => ipcRenderer.invoke('git-config:check'),
@@ -23,6 +37,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
   // Diálogos
   openDirectoryDialog: () => ipcRenderer.invoke('dialog:open-directory'),
+
+  // Editores
+  listEditors: () => ipcRenderer.invoke('editors:list'),
+  openProjectInEditor: (payload) => ipcRenderer.invoke('editors:open-project', payload),
   
   // Eventos
   onFocusInput: (callback) => ipcRenderer.on('focus-input', callback),
