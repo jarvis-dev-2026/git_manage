@@ -742,9 +742,10 @@ export default function App() {
         await gitService.fetch(project.path);
         const info = await gitService.getBranchesAll(project.path);
         if (info && info.error) throw new Error(info.error);
-        applyCommitFlow({ type: 'SET_SYNC_CHOICE', value: true });
-        applyCommitFlow({ type: 'SET_BRANCHES_ALL', branches: info.branches });
-        applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_BRANCH });
+        let nextFlow = commitFlowReducer(state.commitFlow, { type: 'SET_SYNC_CHOICE', value: true });
+        nextFlow = commitFlowReducer(nextFlow, { type: 'SET_BRANCHES_ALL', branches: info.branches });
+        nextFlow = commitFlowReducer(nextFlow, { type: 'SET_STEP', step: CommitFlowSteps.SYNC_BRANCH });
+        dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: nextFlow });
         dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_BRANCH });
       } catch (error) {
         dispatch({
@@ -762,8 +763,9 @@ export default function App() {
     if (view === LauncherViews.COMMIT_SYNC_BRANCH) {
       if (!state.commitFlow) return;
       if (item.kind !== 'branch') return;
-      applyCommitFlow({ type: 'SELECT_SYNC_BRANCH', branch: item.branch });
-      applyCommitFlow({ type: 'SET_STEP', step: CommitFlowSteps.SYNC_METHOD });
+      let nextFlow = commitFlowReducer(state.commitFlow, { type: 'SELECT_SYNC_BRANCH', branch: item.branch });
+      nextFlow = commitFlowReducer(nextFlow, { type: 'SET_STEP', step: CommitFlowSteps.SYNC_METHOD });
+      dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: nextFlow });
       dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_SYNC_METHOD });
       return;
     }
