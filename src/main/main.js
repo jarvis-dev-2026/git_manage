@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -182,8 +182,14 @@ function registerGlobalShortcut() {
     if (mainWindow.isVisible()) {
       mainWindow.hide();
     } else {
-      // Centrar y mostrar
-      mainWindow.center();
+      // Centrar y mostrar en la pantalla donde está el cursor
+      const cursorPoint = screen.getCursorScreenPoint();
+      const currentDisplay = screen.getDisplayNearestPoint(cursorPoint);
+      const { width, height } = mainWindow.getBounds();
+      const x = Math.round(currentDisplay.bounds.x + (currentDisplay.bounds.width - width) / 2);
+      const y = Math.round(currentDisplay.bounds.y + (currentDisplay.bounds.height - height) / 2);
+      
+      mainWindow.setPosition(x, y);
       mainWindow.show();
       mainWindow.focus();
       
@@ -222,6 +228,10 @@ function registerGlobalShortcut() {
 
 // IPC Handlers
 function setupIpcHandlers() {
+  ipcMain.on('window:hide', () => {
+    if (mainWindow) mainWindow.hide();
+  });
+
   ipcMain.handle('app:version', () => app.getVersion());
 
   // Proyectos

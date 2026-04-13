@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeCheckGitConfigListener: () => ipcRenderer.removeAllListeners('check-git-config'),
   
   // Utilidades
+  hideWindow: () => ipcRenderer.send('window:hide'),
   getVersion: () => ipcRenderer.invoke('app:version'),
   platform: process.platform,
 });

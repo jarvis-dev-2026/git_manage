@@ -521,6 +521,10 @@ export default function App() {
 
   const goBack = useCallback(() => {
     if (state.busy) return;
+    if (state.showGitWizard) {
+      dispatch({ type: LauncherActionTypes.SET_SHOW_GIT_WIZARD, show: false });
+      return;
+    }
     if (state.statusText) {
       dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
       return;
@@ -579,10 +583,14 @@ export default function App() {
       return;
     }
     if (state.view === LauncherViews.PROJECTS) {
-      dispatch({ type: LauncherActionTypes.SET_FILTER, filter: '' });
+      if (state.filter) {
+        dispatch({ type: LauncherActionTypes.SET_FILTER, filter: '' });
+      } else {
+        window.electronAPI?.hideWindow?.();
+      }
       return;
     }
-  }, [state.view, state.busy, state.statusText, applyCommitFlow, applyBranchFlow, applyPushPullFlow]);
+  }, [state.view, state.filter, state.busy, state.statusText, state.showGitWizard, applyCommitFlow, applyBranchFlow, applyPushPullFlow]);
 
   const executeAction = useCallback(
     async (action) => {
