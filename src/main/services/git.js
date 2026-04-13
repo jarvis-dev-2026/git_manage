@@ -119,10 +119,10 @@ class GitService {
     }
   }
 
-  async push(projectPath) {
+  async push(projectPath, remote = 'origin', branch = '') {
     try {
       const git = simpleGit(projectPath);
-      const pushResult = await git.push();
+      const pushResult = branch ? await git.push(remote, branch) : await git.push();
       
       return {
         success: true,
@@ -134,7 +134,7 @@ class GitService {
     }
   }
 
-  async pull(projectPath, onProgress) {
+  async pull(projectPath, remote = 'origin', branch = '', onProgress) {
     try {
       const options = {
         baseDir: projectPath,
@@ -145,7 +145,7 @@ class GitService {
       }
       
       const git = simpleGit(options);
-      const pullResult = await git.pull();
+      const pullResult = branch ? await git.pull(remote, branch) : await git.pull();
       
       return {
         success: true,

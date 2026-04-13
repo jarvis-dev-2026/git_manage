@@ -1,5 +1,7 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, dialog } = require('electron');
+const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const DatabaseService = require('./services/database');
 const GitService = require('./services/git');
 const GitConfigService = require('./services/git-config');
@@ -21,6 +23,40 @@ const APP_WIDTH = 800;
 const APP_HEIGHT = 600;
 const LAUNCHER_WIDTH = 720;
 const LAUNCHER_HEIGHT = 480;
+
+function isWritableDirectory(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return false;
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function configureAppPaths() {
+  const envDir = (process.env.GIT_PILOT_DATA_DIR || process.env.GIT_MANAGE_DATA_DIR || '').trim();
+
+  const candidates = [
+    envDir || null,
+    app.getPath('userData'),
+    app.getPath('appData') ? path.join(app.getPath('appData'), 'gitpilot') : null,
+    app.getPath('temp') ? path.join(app.getPath('temp'), 'gitpilot') : null,
+    os.homedir() ? path.join(os.homedir(), '.gitpilot') : null,
+  ].filter(Boolean);
+
+  const chosen = candidates.find((p) => isWritableDirectory(p)) || null;
+  if (!chosen) return;
+
+  if (app.getPath('userData') !== chosen) {
+    app.setPath('userData', chosen);
+  }
+
+  const tempBase = app.getPath('temp') ? path.join(app.getPath('temp'), 'gitpilot') : null;
+  const cacheBase = tempBase && isWritableDirectory(tempBase) ? tempBase : chosen;
+  app.setPath('cache', path.join(cacheBase, 'cache'));
+}
 
 function createWindow() {
   // Crear ventana flotante estilo launcher
@@ -87,30 +123,60 @@ function createWindow() {
 }
 
 function initializeServices() {
+  const errors = [];
+
   try {
-    // Base de datos
-    const dbPath = path.join(app.getPath('userData'), 'git-manage.db');
+    const userDataDir = app.getPath('userData');
+    const dbPath = path.join(userDataDir, 'gitpilot.db');
+    const legacyDbPath = path.join(userDataDir, 'git-manage.db');
+
+    if (!fs.existsSync(dbPath) && fs.existsSync(legacyDbPath)) {
+      try {
+        fs.renameSync(legacyDbPath, dbPath);
+      } catch {
+      }
+    }
+
     dbService = new DatabaseService(dbPath);
     dbService.initialize();
-    
-    // Servicio Git
-    gitService = new GitService();
-    
-    // Servicio de configuración Git
-    gitConfigService = new GitConfigService();
-
-    // Servicio de editores
-    editorsService = new EditorsService();
-    
-    console.log('✅ Servicios inicializados correctamente');
   } catch (error) {
-    console.error('❌ Error inicializando servicios:', error);
+    dbService = null;
+    errors.push({ service: 'database', error });
+  }
+
+  try {
+    gitService = new GitService();
+  } catch (error) {
+    gitService = null;
+    errors.push({ service: 'git', error });
+  }
+
+  try {
+    gitConfigService = new GitConfigService();
+  } catch (error) {
+    gitConfigService = null;
+    errors.push({ service: 'git-config', error });
+  }
+
+  try {
+    editorsService = new EditorsService();
+  } catch (error) {
+    editorsService = null;
+    errors.push({ service: 'editors', error });
+  }
+
+  if (errors.length) {
+    for (const e of errors) {
+      console.error(`❌ Error inicializando servicio: ${e.service}`, e.error);
+    }
+  } else {
+    console.log('✅ Servicios inicializados correctamente');
   }
 }
 
 function registerGlobalShortcut() {
-  // Registrar Ctrl+Space para mostrar/ocultar
-  const ret = globalShortcut.register('CommandOrControl+Space', () => {
+  // Registrar atajo global para mostrar/ocultar
+  const toggle = () => {
     if (!mainWindow) return;
     
     if (mainWindow.isVisible()) {
@@ -127,18 +193,41 @@ function registerGlobalShortcut() {
       // Verificar configuración Git al abrir
       mainWindow.webContents.send('check-git-config');
     }
-  });
+  };
 
-  if (!ret) {
+  const shortcuts = [];
+  const overrideShortcut = process.env.GIT_PILOT_SHORTCUT || process.env.GIT_MANAGE_SHORTCUT;
+  if (overrideShortcut) shortcuts.push(overrideShortcut);
+
+  if (process.platform === 'darwin') {
+    shortcuts.push('Command+Shift+Space', 'Control+Space');
+  } else {
+    shortcuts.push('CommandOrControl+Space', 'Alt+Space');
+  }
+
+  let registered = false;
+  for (const accelerator of shortcuts) {
+    if (!accelerator) continue;
+    const ok = globalShortcut.register(accelerator, toggle);
+    if (ok) {
+      registered = true;
+      break;
+    }
+  }
+
+  if (!registered) {
     console.error('❌ No se pudo registrar el atajo global');
   }
 }
 
 // IPC Handlers
 function setupIpcHandlers() {
+  ipcMain.handle('app:version', () => app.getVersion());
+
   // Proyectos
   ipcMain.handle('projects:list', async () => {
     try {
+      if (!dbService) return [];
       return dbService.getAllProjects();
     } catch (error) {
       console.error('Error listando proyectos:', error);
@@ -148,6 +237,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('projects:add', async (event, projectData) => {
     try {
+      if (!dbService) return { success: false, error: 'Servicio de base de datos no disponible' };
       const project = dbService.addProject(projectData);
       return { success: true, project };
     } catch (error) {
@@ -158,6 +248,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('projects:remove', async (event, projectId) => {
     try {
+      if (!dbService) return { success: false, error: 'Servicio de base de datos no disponible' };
       dbService.removeProject(projectId);
       return { success: true };
     } catch (error) {
@@ -188,12 +279,12 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('git:pull', async (event, projectPath) => {
+  ipcMain.handle('git:pull', async (event, { projectPath, remote, branch }) => {
     try {
       const onProgress = (progressData) => {
         event.sender.send('git:progress', progressData);
       };
-      return await gitService.pull(projectPath, onProgress);
+      return await gitService.pull(projectPath, remote, branch, onProgress);
     } catch (error) {
       console.error('Error haciendo pull:', error);
       return { error: error.message };
@@ -227,9 +318,9 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('git:push', async (event, projectPath) => {
+  ipcMain.handle('git:push', async (event, { projectPath, remote, branch }) => {
     try {
-      return await gitService.push(projectPath);
+      return await gitService.push(projectPath, remote, branch);
     } catch (error) {
       console.error('Error haciendo push:', error);
       return { error: error.message };
@@ -248,6 +339,7 @@ function setupIpcHandlers() {
   // Configuración Git
   ipcMain.handle('git-config:check', async () => {
     try {
+      if (!gitConfigService) return { error: 'Servicio de configuración Git no disponible' };
       return gitConfigService.getFullConfigReport();
     } catch (error) {
       console.error('Error verificando configuración Git:', error);
@@ -257,6 +349,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('git-config:setup', async (event, { userName, userEmail }) => {
     try {
+      if (!gitConfigService) return { success: false, error: 'Servicio de configuración Git no disponible' };
       return gitConfigService.configureGit(userName, userEmail);
     } catch (error) {
       console.error('Error configurando Git:', error);
@@ -266,6 +359,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('git-config:generate-ssh', async (event, { email, keyType }) => {
     try {
+      if (!gitConfigService) return { success: false, error: 'Servicio de configuración Git no disponible' };
       return gitConfigService.generateSshKey(email, keyType);
     } catch (error) {
       console.error('Error generando clave SSH:', error);
@@ -275,6 +369,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('git-config:test-ssh', async (event, provider) => {
     try {
+      if (!gitConfigService) return { success: false, error: 'Servicio de configuración Git no disponible' };
       return gitConfigService.testSshConnection(provider);
     } catch (error) {
       console.error('Error probando conexión SSH:', error);
@@ -284,6 +379,7 @@ function setupIpcHandlers() {
 
   ipcMain.handle('git-config:get-instructions', async (event, type) => {
     try {
+      if (!gitConfigService) return { error: 'Servicio de configuración Git no disponible' };
       if (type === 'install') {
         return gitConfigService.getInstallInstructions();
       } else if (type === 'ssh') {
@@ -387,6 +483,7 @@ function setupIpcHandlers() {
 
 // Eventos de la aplicación
 app.whenReady().then(() => {
+  configureAppPaths();
   createWindow();
   registerGlobalShortcut();
   setupIpcHandlers();

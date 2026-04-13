@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
 const os = require('os');
+const { pathToFileURL } = require('url');
 
 function safeExists(filePath) {
   if (!filePath) return false;
@@ -41,29 +42,31 @@ function tryWhere(exeName) {
   }
 }
 
+function tryWhich(exeName) {
+  try {
+    const out = execFileSync('which', [exeName], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveExecutable(execPath) {
   if (!execPath || typeof execPath !== 'string') return null;
   const trimmed = execPath.trim();
   if (!trimmed) return null;
   if (safeExists(trimmed)) return trimmed;
-  const byWhere = tryWhere(path.basename(trimmed));
-  if (byWhere && safeExists(byWhere)) return byWhere;
+  const base = path.basename(trimmed);
+  const found = os.platform() === 'win32' ? tryWhere(base) : tryWhich(base);
+  if (found && safeExists(found)) return found;
   return null;
 }
 
 function toFileUri(targetPath) {
-  const resolved = path.resolve(targetPath);
-  const normalized = resolved.replace(/\\/g, '/');
-
-  if (/^[A-Za-z]:\//.test(normalized)) {
-    return encodeURI(`file:///${normalized}`);
-  }
-
-  if (normalized.startsWith('//')) {
-    return encodeURI(`file:${normalized}`);
-  }
-
-  return encodeURI(`file://${normalized}`);
+  return pathToFileURL(path.resolve(targetPath)).href;
 }
 
 function resolveProjectOpenPath(editorId, projectPath) {
@@ -202,11 +205,128 @@ function detectWindowsEditors() {
   return uniqueById(editors).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function detectDarwinEditors() {
+  const home = os.homedir();
+  const candidates = [
+    {
+      id: 'vscode',
+      name: 'Visual Studio Code',
+      exePaths: [
+        '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+        path.join(home, 'Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'),
+      ],
+      which: 'code',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'vscode-insiders',
+      name: 'Visual Studio Code Insiders',
+      exePaths: [
+        '/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders',
+        path.join(
+          home,
+          'Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders'
+        ),
+      ],
+      which: 'code-insiders',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      exePaths: [
+        '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
+        path.join(home, 'Applications/Cursor.app/Contents/Resources/app/bin/cursor'),
+      ],
+      which: 'cursor',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'trae',
+      name: 'Trae',
+      exePaths: [
+        '/Applications/Trae.app/Contents/Resources/app/bin/trae',
+        path.join(home, 'Applications/Trae.app/Contents/Resources/app/bin/trae'),
+      ],
+      which: 'trae',
+      args: [],
+    },
+    {
+      id: 'vscodium',
+      name: 'VSCodium',
+      exePaths: [
+        '/Applications/VSCodium.app/Contents/Resources/app/bin/codium',
+        path.join(home, 'Applications/VSCodium.app/Contents/Resources/app/bin/codium'),
+      ],
+      which: 'codium',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'sublime',
+      name: 'Sublime Text',
+      exePaths: [
+        '/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl',
+        path.join(home, 'Applications/Sublime Text.app/Contents/SharedSupport/bin/subl'),
+      ],
+      which: 'subl',
+      args: [],
+    },
+    { id: 'webstorm', name: 'WebStorm', which: 'webstorm', args: [] },
+    { id: 'intellij', name: 'IntelliJ IDEA', which: 'idea', args: [] },
+    { id: 'pycharm', name: 'PyCharm', which: 'pycharm', args: [] },
+  ];
+
+  const editors = [];
+
+  for (const c of candidates) {
+    const resolved = c.exePaths?.find((p) => safeExists(p)) ?? (c.which ? tryWhich(c.which) : null) ?? null;
+    if (!resolved) continue;
+    editors.push({
+      id: c.id,
+      name: c.name,
+      execPath: resolved,
+      args: Array.isArray(c.args) ? c.args : [],
+    });
+  }
+
+  return uniqueById(editors).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function detectLinuxEditors() {
+  const candidates = [
+    { id: 'vscode', name: 'Visual Studio Code', which: 'code', args: ['--reuse-window'] },
+    { id: 'vscode-insiders', name: 'Visual Studio Code Insiders', which: 'code-insiders', args: ['--reuse-window'] },
+    { id: 'cursor', name: 'Cursor', which: 'cursor', args: ['--reuse-window'] },
+    { id: 'trae', name: 'Trae', which: 'trae', args: [] },
+    { id: 'vscodium', name: 'VSCodium', which: 'codium', args: ['--reuse-window'] },
+    { id: 'sublime', name: 'Sublime Text', which: 'subl', args: [] },
+    { id: 'webstorm', name: 'WebStorm', which: 'webstorm', args: [] },
+    { id: 'intellij', name: 'IntelliJ IDEA', which: 'idea', args: [] },
+    { id: 'pycharm', name: 'PyCharm', which: 'pycharm', args: [] },
+  ];
+
+  const editors = [];
+
+  for (const c of candidates) {
+    const resolved = c.which ? tryWhich(c.which) : null;
+    if (!resolved) continue;
+    editors.push({
+      id: c.id,
+      name: c.name,
+      execPath: resolved,
+      args: Array.isArray(c.args) ? c.args : [],
+    });
+  }
+
+  return uniqueById(editors).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 class EditorsService {
   listInstalledEditors() {
     const platform = os.platform();
     if (platform === 'win32') return detectWindowsEditors();
-    return [];
+    if (platform === 'darwin') return detectDarwinEditors();
+    return detectLinuxEditors();
   }
 
   openProjectInEditor({ editorId, execPath, projectPath, args }) {
@@ -256,7 +376,7 @@ class EditorsService {
       const child = spawn(resolvedExecPath, finalArgs, {
         detached: true,
         stdio: 'ignore',
-        windowsHide: true,
+        windowsHide: os.platform() === 'win32',
       });
       child.unref();
       return { success: true, editorId: editorId ?? null };

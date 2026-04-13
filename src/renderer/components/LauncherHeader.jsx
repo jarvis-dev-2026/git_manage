@@ -1,5 +1,4 @@
 import React, { useEffect, useRef } from 'react';
-import { Search } from 'lucide-react';
 
 export default function LauncherHeader({
   view,
@@ -26,7 +25,9 @@ export default function LauncherHeader({
         {subtitle ? <div className="launcher-subtitle">{subtitle}</div> : null}
       </div>
       <div className={`launcher-input ${busy ? 'disabled' : ''}`}>
-        <Search size={18} className="launcher-input-icon" />
+        <span className="launcher-input-prompt" aria-hidden="true">
+          &gt;
+        </span>
         <input
           ref={inputRef}
           value={filterValue}

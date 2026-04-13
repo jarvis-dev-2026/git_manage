@@ -1,36 +1,74 @@
 const Database = require('better-sqlite3');
+const fs = require('fs');
 
 class DatabaseService {
   constructor(dbPath) {
     this.dbPath = dbPath;
     this.db = null;
+    this.stmtGetAllProjects = null;
+    this.stmtAddProject = null;
+    this.stmtRemoveProject = null;
+    this.ioRetryDone = false;
   }
 
   initialize() {
     if (this.db) return;
+    try {
+      this.db = new Database(this.dbPath);
+      this.db.pragma('journal_mode = WAL');
+      this.db.pragma('foreign_keys = ON');
 
-    this.db = new Database(this.dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          path TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
 
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS projects (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        path TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_path ON projects(path);
+      `);
+
+      this.stmtGetAllProjects = this.db.prepare(
+        'SELECT id, name, path, created_at FROM projects ORDER BY datetime(created_at) DESC, id DESC'
       );
+      this.stmtAddProject = this.db.prepare(
+        'INSERT INTO projects (name, path) VALUES (@name, @path)'
+      );
+      this.stmtRemoveProject = this.db.prepare('DELETE FROM projects WHERE id = ?');
+    } catch (error) {
+      try {
+        this.db?.close();
+      } catch {
+      }
+      this.db = null;
+      this.stmtGetAllProjects = null;
+      this.stmtAddProject = null;
+      this.stmtRemoveProject = null;
 
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_path ON projects(path);
-    `);
+      const code = String(error?.code || '');
+      const msg = String(error?.message || '');
+      const isIoError = code.startsWith('SQLITE_IOERR') || msg.toLowerCase().includes('disk i/o');
+      const canMove = this.dbPath && this.dbPath !== ':memory:' && typeof this.dbPath === 'string';
 
-    this.stmtGetAllProjects = this.db.prepare(
-      'SELECT id, name, path, created_at FROM projects ORDER BY datetime(created_at) DESC, id DESC'
-    );
-    this.stmtAddProject = this.db.prepare(
-      'INSERT INTO projects (name, path) VALUES (@name, @path)'
-    );
-    this.stmtRemoveProject = this.db.prepare('DELETE FROM projects WHERE id = ?');
+      if (!this.ioRetryDone && isIoError && canMove && fs.existsSync(this.dbPath)) {
+        this.ioRetryDone = true;
+        const suffix = `.corrupt-${Date.now()}`;
+        const tryMove = (p) => {
+          try {
+            if (fs.existsSync(p)) fs.renameSync(p, `${p}${suffix}`);
+          } catch {
+          }
+        };
+        tryMove(this.dbPath);
+        tryMove(`${this.dbPath}-wal`);
+        tryMove(`${this.dbPath}-shm`);
+        this.initialize();
+        return;
+      }
+
+      throw error;
+    }
   }
 
   getAllProjects() {
@@ -74,8 +112,9 @@ class DatabaseService {
   }
 
   _ensureReady() {
-    if (!this.db) {
-      throw new Error('La base de datos no está inicializada');
+    if (!this.db) throw new Error('La base de datos no está inicializada');
+    if (!this.stmtGetAllProjects || !this.stmtAddProject || !this.stmtRemoveProject) {
+      throw new Error('La base de datos no está lista');
     }
   }
 }

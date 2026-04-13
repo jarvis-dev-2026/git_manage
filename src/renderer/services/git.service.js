@@ -36,14 +36,14 @@ export async function add(projectPath, files) {
   return api.add(projectPath, files);
 }
 
-export async function pull(projectPath) {
+export async function pull(projectPath, remote, branch) {
   const api = assertElectronApi();
-  return api.pull(projectPath);
+  return api.pull(projectPath, remote, branch);
 }
 
-export async function push(projectPath) {
+export async function push(projectPath, remote, branch) {
   const api = assertElectronApi();
-  return api.push(projectPath);
+  return api.push(projectPath, remote, branch);
 }
 
 export async function pushUpstream(projectPath, branchName, remote) {

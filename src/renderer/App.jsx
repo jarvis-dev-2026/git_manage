@@ -38,6 +38,13 @@ import {
   validateNewBranchName,
   normalizeBaseBranch,
 } from './flows/branchFlow';
+import {
+  PushPullFlowSteps,
+  createPushPullFlow,
+  pushPullFlowReducer,
+  buildBranchItems,
+  normalizeSelectedBranch,
+} from './flows/pushPullFlow';
 
 function clampIndex(index, length) {
   if (length <= 0) return 0;
@@ -194,6 +201,7 @@ function isNoUpstreamPushError(error) {
 export default function App() {
   const [state, dispatch] = useReducer(launcherReducer, undefined, createInitialLauncherState);
   const [focusKey, setFocusKey] = useState(0);
+  const [appVersion, setAppVersion] = useState(null);
 
   const filteredProjects = useMemo(() => {
     const f = state.filter.trim().toLowerCase();
@@ -277,16 +285,17 @@ export default function App() {
         return buildBaseBranchItems(state.branchFlow);
       case LauncherViews.BRANCH_FROM_NAME: {
         const base = normalizeBaseBranch(state.branchFlow);
-        const name = state.branchFlow?.newBranchName ?? '';
+        if (!base) return [];
+        const name = (state.branchFlow?.newBranchName || '').trim();
         const validation = validateNewBranchName(name);
-        const disabled = !base || !validation.ok;
+        const disabled = !validation.ok;
         return [
           {
             id: '__create_branch__',
             kind: 'action',
-            label: 'Crear rama',
-            description: !base
-              ? 'Selecciona una rama base'
+            label: 'Crear y cambiar rama',
+            description: !name
+              ? 'Escribe el nombre de la nueva rama'
               : validation.ok
                 ? `${base} → ${name.trim()}`
                 : validation.reason,
@@ -294,6 +303,8 @@ export default function App() {
           },
         ];
       }
+      case LauncherViews.PUSH_PULL_BRANCH:
+        return buildBranchItems(state.pushPullFlow, state.currentBranch);
       default:
         return [];
     }
@@ -305,6 +316,8 @@ export default function App() {
     filteredEditors,
     state.commitFlow,
     state.branchFlow,
+    state.pushPullFlow,
+    state.currentBranch,
   ]);
 
   const safeSelectedIndex = useMemo(
@@ -326,8 +339,12 @@ export default function App() {
     if (state.view === LauncherViews.COMMIT_SYNC_METHOD) return 'Sync (5/5) · Merge o Rebase';
     if (state.view === LauncherViews.BRANCH_FROM_BASE) return 'Nueva rama (1/3) · Rama base';
     if (state.view === LauncherViews.BRANCH_FROM_NAME) return 'Nueva rama (2/3) · Nombre';
+    if (state.view === LauncherViews.PUSH_PULL_BRANCH) {
+      const type = state.pushPullFlow?.type === 'push' ? 'Push' : 'Pull';
+      return `${type} · Seleccionar rama destino/origen`;
+    }
     return 'Launcher';
-  }, [state.view, filteredProjectCount, filteredActions.length, filteredBranches.length, filteredEditors.length]);
+  }, [state.view, filteredProjectCount, filteredActions.length, filteredBranches.length, filteredEditors.length, state.pushPullFlow]);
 
   const headerSubtitle = useMemo(() => {
     const project = state.selectedProject;
@@ -357,6 +374,9 @@ export default function App() {
     }
     if (state.view === LauncherViews.BRANCH_FROM_NAME) {
       return 'Escribe nombre • Enter crear • Esc volver';
+    }
+    if (state.view === LauncherViews.PUSH_PULL_BRANCH) {
+      return 'Filtra ramas • ↑ ↓ navegar • Enter confirmar • Esc volver';
     }
     return '↑ ↓ navegar • Enter seleccionar • Esc volver';
   }, [state.view]);
@@ -405,6 +425,14 @@ export default function App() {
       dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: next });
     },
     [state.branchFlow]
+  );
+
+  const applyPushPullFlow = useCallback(
+    (event) => {
+      const next = pushPullFlowReducer(state.pushPullFlow, event);
+      dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: next });
+    },
+    [state.pushPullFlow]
   );
 
   const loadProjects = useCallback(async () => {
@@ -532,6 +560,11 @@ export default function App() {
       dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCH_FROM_BASE });
       return;
     }
+    if (state.view === LauncherViews.PUSH_PULL_BRANCH) {
+      dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      return;
+    }
     if (state.view === LauncherViews.BRANCHES) {
       dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
       return;
@@ -549,22 +582,26 @@ export default function App() {
       dispatch({ type: LauncherActionTypes.SET_FILTER, filter: '' });
       return;
     }
-  }, [state.view, state.busy, state.statusText, applyCommitFlow, applyBranchFlow]);
+  }, [state.view, state.busy, state.statusText, applyCommitFlow, applyBranchFlow, applyPushPullFlow]);
 
   const executeAction = useCallback(
     async (action) => {
       const project = state.selectedProject;
       if (!project) return;
 
-      if (action.id === 'pull') {
+      if (action.id === 'pull' || action.id === 'push') {
         dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
-        await runWithFeedback('Pull', async () => gitService.pull(project.path));
-        return;
-      }
-
-      if (action.id === 'push') {
-        dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
-        await runWithFeedback('Push', async () => gitService.push(project.path));
+        dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: createPushPullFlow(action.id) });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.PUSH_PULL_BRANCH });
+        
+        const info = await runWithFeedback('Cargando ramas', async () => {
+          return gitService.getBranchesAll(project.path);
+        });
+        if (!info) return;
+        
+        let nextFlow = pushPullFlowReducer(createPushPullFlow(action.id), { type: 'SET_ALL_BRANCHES', branches: info.branches });
+        dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: nextFlow });
+        dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: info?.current ?? null });
         return;
       }
 
@@ -846,6 +883,59 @@ export default function App() {
       return;
     }
 
+    if (view === LauncherViews.PUSH_PULL_BRANCH) {
+      const project = state.selectedProject;
+      if (!project || !state.pushPullFlow) return;
+      if (item.kind !== 'branch') return;
+
+      const branchName = item.branch;
+      const remote = item.id.includes('/') ? item.id.split('/')[0] : 'origin';
+      const isPush = state.pushPullFlow.type === 'push';
+      const label = isPush ? 'Push' : 'Pull';
+
+      dispatch({ type: LauncherActionTypes.SET_BUSY, busy: true });
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `Ejecutando: ${label}…`, messageType: 'info' });
+      dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+
+      try {
+        const result = isPush
+          ? await gitService.push(project.path, remote, branchName)
+          : await gitService.pull(project.path, remote, branchName);
+        
+        if (result && result.error) throw new Error(result.error);
+        dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ ${label} completado`, messageType: 'success' });
+        dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: null });
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      } catch (error) {
+        if (isPush && isNoUpstreamPushError(error)) {
+          try {
+            const pushUpResult = await gitService.pushUpstream(project.path, branchName, remote);
+            if (pushUpResult && pushUpResult.error) throw new Error(pushUpResult.error);
+            dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ Push (-u) completado`, messageType: 'success' });
+            dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: null });
+            dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+            return;
+          } catch (upError) {
+            dispatch({
+              type: LauncherActionTypes.SET_MESSAGE,
+              message: `❌ Push (-u): ${formatGitErrorMessage(upError)}`,
+              messageType: 'error',
+            });
+            return;
+          }
+        }
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ ${label}: ${formatGitErrorMessage(error)}`,
+          messageType: 'error',
+        });
+      } finally {
+        dispatch({ type: LauncherActionTypes.SET_BUSY, busy: false });
+        dispatch({ type: LauncherActionTypes.SET_PROGRESS, progress: null });
+      }
+      return;
+    }
+
     if (view === LauncherViews.BRANCHES) {
       await executeBranchCheckout(item);
       return;
@@ -868,6 +958,7 @@ export default function App() {
     state.currentBranch,
     state.commitFlow,
     state.branchFlow,
+    state.pushPullFlow,
     enterProject,
     runWithFeedback,
     openAddProject,
@@ -877,6 +968,7 @@ export default function App() {
     executeBranchCheckout,
     applyCommitFlow,
     applyBranchFlow,
+    applyPushPullFlow,
   ]);
 
   const onEnter = useCallback(async () => {
@@ -896,6 +988,10 @@ export default function App() {
 
     loadProjects();
     loadGitConfig();
+    api
+      .getVersion?.()
+      .then((v) => setAppVersion(typeof v === 'string' ? v : null))
+      .catch(() => setAppVersion(null));
 
     api.onFocusInput(() => {
       dispatch({ type: LauncherActionTypes.RESET_CONTEXT });
@@ -1006,9 +1102,10 @@ export default function App() {
       state.view === LauncherViews.COMMIT_SYNC_BRANCH ||
       state.view === LauncherViews.COMMIT_SYNC_METHOD ||
       state.view === LauncherViews.BRANCH_FROM_BASE ||
-      state.view === LauncherViews.BRANCH_FROM_NAME
+      state.view === LauncherViews.BRANCH_FROM_NAME ||
+      state.view === LauncherViews.PUSH_PULL_BRANCH
     ) {
-      const selectedByPath = state.commitFlow?.selectedByPath || {};
+      const selectedByPath = state.commitFlow?.selectedByPath ?? {};
       return (
         <FlowList
           items={currentItems}
@@ -1067,8 +1164,9 @@ export default function App() {
     if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) return state.commitFlow?.branchQuery ?? '';
     if (state.view === LauncherViews.BRANCH_FROM_BASE) return state.branchFlow?.branchQuery ?? '';
     if (state.view === LauncherViews.BRANCH_FROM_NAME) return state.branchFlow?.newBranchName ?? '';
+    if (state.view === LauncherViews.PUSH_PULL_BRANCH) return state.pushPullFlow?.branchQuery ?? '';
     return state.filter;
-  }, [state.view, state.filter, state.commitFlow, state.branchFlow]);
+  }, [state.view, state.filter, state.commitFlow, state.branchFlow, state.pushPullFlow]);
 
   const headerPlaceholder = useMemo(() => {
     if (state.view === LauncherViews.PROJECTS) return 'Buscar proyectos…';
@@ -1080,6 +1178,7 @@ export default function App() {
     if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) return 'Filtrar ramas…';
     if (state.view === LauncherViews.BRANCH_FROM_BASE) return 'Filtrar rama base…';
     if (state.view === LauncherViews.BRANCH_FROM_NAME) return 'Nombre de la nueva rama…';
+    if (state.view === LauncherViews.PUSH_PULL_BRANCH) return 'Filtrar ramas…';
     return 'Buscar…';
   }, [state.view]);
 
@@ -1105,9 +1204,13 @@ export default function App() {
         applyBranchFlow({ type: 'SET_NEW_BRANCH_NAME', value });
         return;
       }
+      if (state.view === LauncherViews.PUSH_PULL_BRANCH) {
+        applyPushPullFlow({ type: 'SET_BRANCH_QUERY', value });
+        return;
+      }
       dispatch({ type: LauncherActionTypes.SET_FILTER, filter: value });
     },
-    [state.view, applyCommitFlow, applyBranchFlow]
+    [state.view, applyCommitFlow, applyBranchFlow, applyPushPullFlow]
   );
 
   return (
@@ -1150,7 +1253,10 @@ export default function App() {
         </div>
       ) : null}
 
-      <div className="launcher-hint">{navHint}</div>
+      <div className="launcher-hint">
+        {navHint}
+        {appVersion ? ` • v${appVersion}` : ''}
+      </div>
 
       <FeedbackBar
         busy={state.busy}

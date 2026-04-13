@@ -14,10 +14,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getStatus: (projectPath) => ipcRenderer.invoke('git:status', projectPath),
   add: (projectPath, files) => ipcRenderer.invoke('git:add', { projectPath, files }),
   commit: (projectPath, message, files) => ipcRenderer.invoke('git:commit', { projectPath, message, files }),
-  push: (projectPath) => ipcRenderer.invoke('git:push', projectPath),
+  push: (projectPath, remote, branch) => ipcRenderer.invoke('git:push', { projectPath, remote, branch }),
   pushUpstream: (projectPath, branchName, remote) =>
     ipcRenderer.invoke('git:push-upstream', { projectPath, branchName, remote }),
-  pull: (projectPath) => ipcRenderer.invoke('git:pull', projectPath),
+  pull: (projectPath, remote, branch) => ipcRenderer.invoke('git:pull', { projectPath, remote, branch }),
   fetch: (projectPath) => ipcRenderer.invoke('git:fetch', projectPath),
   merge: (projectPath, branch) => ipcRenderer.invoke('git:merge', { projectPath, branch }),
   rebase: (projectPath, branch) => ipcRenderer.invoke('git:rebase', { projectPath, branch }),
@@ -49,5 +49,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeCheckGitConfigListener: () => ipcRenderer.removeAllListeners('check-git-config'),
   
   // Utilidades
+  getVersion: () => ipcRenderer.invoke('app:version'),
   platform: process.platform,
 });

@@ -1,4 +1,4 @@
-# Git Manage - Git Launcher
+# GitPilot - Git Launcher (v1.0.0)
 
 Aplicación de escritorio multiplataforma (Windows, macOS, Linux) para gestionar proyectos Git de forma rápida usando teclado. Un launcher flotante minimalista estilo Spotlight/Raycast para desarrolladores.
 
@@ -47,7 +47,10 @@ npm start
 ## 🎮 Uso
 
 ### Atajo de teclado
-- **Ctrl+Space**: Mostrar/ocultar la aplicación
+- **Windows/Linux**: Ctrl+Space
+- **macOS**: Cmd+Shift+Space
+
+Puedes sobrescribirlo con `GIT_MANAGE_SHORTCUT` (acelerador de Electron), por ejemplo: `GIT_MANAGE_SHORTCUT=Alt+Space`.
 
 ### Comandos disponibles
 - **add <nombre> <ruta>**: Agregar nuevo proyecto Git
@@ -97,26 +100,34 @@ NODE_ENV=development
 ```
 
 ### Base de datos
-La base de datos SQLite se almacena en:
-- **Windows**: `%APPDATA%/git-manage/git-manage.db`
-- **macOS**: `~/Library/Application Support/git-manage/git-manage.db`
-- **Linux**: `~/.config/git-manage/git-manage.db`
+La base de datos SQLite se almacena en el directorio `userData` de Electron (`app.getPath('userData')`) como `gitpilot.db`.
 
 ## 📦 Build para producción
 
 ### Crear ejecutables
 ```bash
-# Para tu plataforma actual
-npm run forge:package
+# Recomendado: agrega iconos en /build (ver build/assets.md)
 
-# Para todas las plataformas
-npm run forge:make
+# Empaquetar (sin instalador)
+npm run pack
+
+# Crear instalador/artefactos para tu plataforma actual
+npm run dist
+
+# Por plataforma (ejecutar en el SO correspondiente)
+npm run dist:win
+npm run dist:mac
+npm run dist:linux
 ```
 
 ### Formatos soportados
 - **Windows**: `.exe` (NSIS)
 - **macOS**: `.dmg`, `.zip`
-- **Linux**: `.AppImage`, `.deb`, `.rpm`
+- **Linux**: `.AppImage`, `.deb`
+
+### Notas de distribución
+- macOS: para distribuir fuera de tu máquina normalmente necesitas firmar y notarizar (certificados Apple).
+- Windows: para evitar advertencias de SmartScreen necesitas firmar con un certificado de código.
 
 ## 🧪 Desarrollo
 
@@ -126,7 +137,8 @@ npm run dev           # Desarrollo con hot reload
 npm run build         # Build de React
 npm run preview       # Preview de build
 npm start            # Ejecutar aplicación Electron
-npm run forge:start  # Ejecutar con Electron Forge
+npm run pack          # Empaquetar (sin instalador)
+npm run dist          # Crear instalador/artefactos
 ```
 
 ### Estructura de commits
@@ -181,4 +193,4 @@ Git operations por [simple-git](https://github.com/steveukx/git-js)
 
 ---
 
-**Git Manage** - Tu launcher Git minimalista y rápido 🚀
+**GitPilot** - Tu launcher Git minimalista y rápido 🚀

@@ -10,6 +10,7 @@ export const LauncherViews = Object.freeze({
   COMMIT_SYNC_METHOD: 'commit_sync_method',
   BRANCH_FROM_BASE: 'branch_from_base',
   BRANCH_FROM_NAME: 'branch_from_name',
+  PUSH_PULL_BRANCH: 'push_pull_branch',
 });
 
 export function createInitialLauncherState() {
@@ -31,6 +32,7 @@ export function createInitialLauncherState() {
     showGitWizard: false,
     commitFlow: null,
     branchFlow: null,
+    pushPullFlow: null,
   };
 }
 
@@ -49,9 +51,10 @@ export const LauncherActionTypes = Object.freeze({
   SET_STATUS_TEXT: 'SET_STATUS_TEXT',
   SET_GIT_CONFIG: 'SET_GIT_CONFIG',
   SET_SHOW_GIT_WIZARD: 'SET_SHOW_GIT_WIZARD',
+  RESET_CONTEXT: 'RESET_CONTEXT',
   SET_COMMIT_FLOW: 'SET_COMMIT_FLOW',
   SET_BRANCH_FLOW: 'SET_BRANCH_FLOW',
-  RESET_CONTEXT: 'RESET_CONTEXT',
+  SET_PUSH_PULL_FLOW: 'SET_PUSH_PULL_FLOW',
 });
 
 export function launcherReducer(state, action) {
@@ -100,6 +103,8 @@ export function launcherReducer(state, action) {
       return { ...state, commitFlow: action.commitFlow ?? null };
     case LauncherActionTypes.SET_BRANCH_FLOW:
       return { ...state, branchFlow: action.branchFlow ?? null };
+    case LauncherActionTypes.SET_PUSH_PULL_FLOW:
+      return { ...state, pushPullFlow: action.pushPullFlow ?? null };
     case LauncherActionTypes.RESET_CONTEXT:
       return {
         ...state,
@@ -116,6 +121,7 @@ export function launcherReducer(state, action) {
         statusText: null,
         commitFlow: null,
         branchFlow: null,
+        pushPullFlow: null,
       };
     default:
       return state;
