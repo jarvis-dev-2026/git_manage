@@ -979,7 +979,7 @@ export default function App() {
           if (!isNoUpstreamPushError(error)) throw error;
           const branchName = state.commitFlow.currentBranch || state.currentBranch;
           if (!branchName) throw error;
-          const pushUpResult = await gitService.pushSetUpstream(project.path, branchName, 'origin');
+          const pushUpResult = await gitService.pushUpstream(project.path, branchName, 'origin');
           if (pushUpResult && pushUpResult.error) throw new Error(pushUpResult.error);
         }
 
@@ -1149,7 +1149,7 @@ export default function App() {
       } catch (error) {
         if (isPush && isNoUpstreamPushError(error)) {
           try {
-            const pushUpResult = await gitService.pushSetUpstream(project.path, branchName, remote);
+            const pushUpResult = await gitService.pushUpstream(project.path, branchName, remote);
             if (pushUpResult && pushUpResult.error) throw new Error(pushUpResult.error);
             dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ Push (-u) completado`, messageType: 'success' });
             dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: null });
