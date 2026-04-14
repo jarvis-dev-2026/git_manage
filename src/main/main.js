@@ -534,8 +534,15 @@ function setupIpcHandlers() {
     try {
       return await gitService.push(projectPath, remote, branch);
     } catch (error) {
-      console.error('Error haciendo push:', error);
-      return { error: error.message };
+      const msg = error.message || '';
+      if (
+        !msg.includes('upstream branch') && 
+        !msg.includes('set-upstream') && 
+        !msg.includes('no upstream')
+      ) {
+        console.error('Error haciendo push:', error);
+      }
+      return { error: msg };
     }
   });
 

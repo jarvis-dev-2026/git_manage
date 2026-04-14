@@ -1149,7 +1149,7 @@ export default function App() {
       } catch (error) {
         if (isPush && isNoUpstreamPushError(error)) {
           try {
-            const pushUpResult = await gitService.pushUpstream(project.path, branchName, remote);
+            const pushUpResult = await gitService.pushSetUpstream(project.path, branchName, remote);
             if (pushUpResult && pushUpResult.error) throw new Error(pushUpResult.error);
             dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: `✔ Push (-u) completado`, messageType: 'success' });
             dispatch({ type: LauncherActionTypes.SET_PUSH_PULL_FLOW, pushPullFlow: null });
