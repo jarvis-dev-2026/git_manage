@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
 const os = require('os');
+const { app } = require('electron');
 const { pathToFileURL } = require('url');
 
 function safeExists(filePath) {
@@ -69,6 +70,24 @@ function toFileUri(targetPath) {
   return pathToFileURL(path.resolve(targetPath)).href;
 }
 
+async function attachFileIcons(editors) {
+  const list = Array.isArray(editors) ? editors : [];
+  return Promise.all(
+    list.map(async (e) => {
+      const execPath = e?.execPath;
+      let iconDataUrl = null;
+      if (execPath && typeof execPath === 'string') {
+        try {
+          const image = await app.getFileIcon(execPath, { size: 'normal' });
+          if (image && !image.isEmpty()) iconDataUrl = image.toDataURL();
+        } catch {
+        }
+      }
+      return { ...e, iconDataUrl };
+    })
+  );
+}
+
 function resolveProjectOpenPath(editorId, projectPath) {
   if (!projectPath || typeof projectPath !== 'string') return projectPath;
 
@@ -123,6 +142,18 @@ function detectWindowsEditors() {
         localAppData ? path.join(localAppData, 'Programs', 'cursor', 'Cursor.exe') : null,
       ],
       where: 'cursor',
+      args: ['--reuse-window'],
+    },
+    {
+      id: 'kiro',
+      name: 'Kiro',
+      exePaths: [
+        localAppData ? path.join(localAppData, 'Programs', 'Kiro', 'Kiro.exe') : null,
+        localAppData ? path.join(localAppData, 'Programs', 'kiro', 'Kiro.exe') : null,
+        programFiles ? path.join(programFiles, 'Kiro', 'Kiro.exe') : null,
+        programFilesX86 ? path.join(programFilesX86, 'Kiro', 'Kiro.exe') : null,
+      ],
+      where: 'kiro',
       args: ['--reuse-window'],
     },
     {
@@ -242,6 +273,16 @@ function detectDarwinEditors() {
       args: ['--reuse-window'],
     },
     {
+      id: 'kiro',
+      name: 'Kiro',
+      exePaths: [
+        '/Applications/Kiro.app/Contents/Resources/app/bin/kiro',
+        path.join(home, 'Applications/Kiro.app/Contents/Resources/app/bin/kiro'),
+      ],
+      which: 'kiro',
+      args: ['--reuse-window'],
+    },
+    {
       id: 'trae',
       name: 'Trae',
       exePaths: [
@@ -297,6 +338,7 @@ function detectLinuxEditors() {
     { id: 'vscode', name: 'Visual Studio Code', which: 'code', args: ['--reuse-window'] },
     { id: 'vscode-insiders', name: 'Visual Studio Code Insiders', which: 'code-insiders', args: ['--reuse-window'] },
     { id: 'cursor', name: 'Cursor', which: 'cursor', args: ['--reuse-window'] },
+    { id: 'kiro', name: 'Kiro', which: 'kiro', args: ['--reuse-window'] },
     { id: 'trae', name: 'Trae', which: 'trae', args: [] },
     { id: 'vscodium', name: 'VSCodium', which: 'codium', args: ['--reuse-window'] },
     { id: 'sublime', name: 'Sublime Text', which: 'subl', args: [] },
@@ -322,11 +364,15 @@ function detectLinuxEditors() {
 }
 
 class EditorsService {
-  listInstalledEditors() {
+  async listInstalledEditors() {
     const platform = os.platform();
-    if (platform === 'win32') return detectWindowsEditors();
-    if (platform === 'darwin') return detectDarwinEditors();
-    return detectLinuxEditors();
+    const base =
+      platform === 'win32'
+        ? detectWindowsEditors()
+        : platform === 'darwin'
+          ? detectDarwinEditors()
+          : detectLinuxEditors();
+    return attachFileIcons(base);
   }
 
   openProjectInEditor({ editorId, execPath, projectPath, args }) {
@@ -348,7 +394,7 @@ class EditorsService {
 
     try {
       const baseArgs = Array.isArray(args) ? args.filter((a) => typeof a === 'string') : [];
-      const vscodeLikeIds = new Set(['vscode', 'vscode-insiders', 'cursor', 'vscodium', 'trae']);
+      const vscodeLikeIds = new Set(['vscode', 'vscode-insiders', 'cursor', 'vscodium', 'trae', 'kiro']);
       const isVscodeLike = vscodeLikeIds.has(editorId);
 
       let finalArgs = [...baseArgs];

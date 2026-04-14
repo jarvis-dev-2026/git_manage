@@ -9,7 +9,7 @@ function normalize(s) {
 
 function normalizeBranchRef(name) {
   const n = normalize(name);
-  if (n.startsWith('remotes/')) return n.slice('remotes/'.length);
+  if (n.startsWith('remotes/')) return n.slice(8);
   return n;
 }
 
@@ -51,7 +51,7 @@ export function branchFlowReducer(flow, event) {
     case 'SET_ALL_BRANCHES':
       return { ...state, allBranches: Array.isArray(e.branches) ? e.branches : [] };
     case 'SELECT_BASE_BRANCH':
-      return { ...state, baseBranch: normalizeBranchRef(e.branch), branchQuery: '' };
+      return { ...state, baseBranch: e.branch ? e.branch : '', branchQuery: '' };
     case 'SET_NEW_BRANCH_NAME':
       return { ...state, newBranchName: e.value ?? '' };
     case 'RESET':
@@ -66,7 +66,7 @@ export function buildBaseBranchItems(flow) {
   const q = flow?.branchQuery ?? '';
   const branches = all
     .filter((name) => name && !name.includes('->'))
-    .map((name) => normalizeBranchRef(name))
+    .map((name) => name.trim())
     .filter(Boolean);
 
   const scored = branches
@@ -81,8 +81,8 @@ export function buildBaseBranchItems(flow) {
     id: name,
     kind: 'branch',
     branch: name,
-    label: name,
-    description: name.includes('/') ? 'Remota' : 'Local',
+    label: normalizeBranchRef(name),
+    description: name.includes('/') ? `Remota (${name})` : 'Local',
   }));
 }
 
@@ -95,11 +95,11 @@ export function validateNewBranchName(name) {
   if (n.startsWith('-')) return { ok: false, reason: 'No puede empezar con -' };
   if (n.includes('..')) return { ok: false, reason: 'No puede contener ..' };
   if (n.includes('@{')) return { ok: false, reason: 'No puede contener @{' };
-  if (/[~^:?*\[\\]/.test(n)) return { ok: false, reason: 'Contiene caracteres no permitidos' };
+  if (/[~^:?*\[\]\\]/.test(n)) return { ok: false, reason: 'Contiene caracteres no permitidos' };
   return { ok: true };
 }
 
 export function normalizeBaseBranch(flow) {
-  return normalizeBranchRef(flow?.baseBranch);
+  return flow?.baseBranch ? flow.baseBranch : '';
 }
 

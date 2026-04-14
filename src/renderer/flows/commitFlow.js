@@ -129,6 +129,14 @@ export function buildStageItems(flow) {
 
   const items = [
     {
+      id: '__continue__',
+      kind: 'action',
+      label: 'Continuar',
+      description: selected ? `${selected} seleccionados` : 'Selecciona al menos 1 archivo',
+      disabled: selected === 0,
+      sticky: true,
+    },
+    {
       id: '__toggle_all__',
       kind: 'action',
       label: allSelected ? 'Deseleccionar todos' : 'Seleccionar todos',
@@ -141,13 +149,6 @@ export function buildStageItems(flow) {
       label: f.path,
       description: fileStatusLabel(f),
     })),
-    {
-      id: '__continue__',
-      kind: 'action',
-      label: 'Continuar',
-      description: selected ? `${selected} seleccionados` : 'Selecciona al menos 1 archivo',
-      disabled: selected === 0,
-    },
   ];
 
   return items;

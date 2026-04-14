@@ -51,7 +51,7 @@ export default function LauncherList({
             key={key}
             role="listitem"
             aria-selected={isSelected}
-            className={`launcher-item ${isSelected ? 'selected' : ''}`}
+            className={`launcher-item ${isSelected ? 'selected' : ''} ${item.sticky ? 'sticky' : ''}`}
             data-index={index}
             title={title || undefined}
             onMouseEnter={() => (onHoverIndex ? onHoverIndex(index) : null)}

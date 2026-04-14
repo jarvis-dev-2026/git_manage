@@ -1,6 +1,6 @@
 {
   "name": "gitpilot",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "GitPilot - Git Launcher",
   "main": "src/main/main.js",
   "scripts": {

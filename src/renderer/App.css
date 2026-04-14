@@ -1028,8 +1028,40 @@ body {
 
 .launcher-header-top {
   display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  width: 100%;
+}
+
+.launcher-header-titles {
+  display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.launcher-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.launcher-icon-button {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--ease);
+}
+
+.launcher-icon-button:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .launcher-title {
@@ -1149,6 +1181,13 @@ body {
   transition: background var(--ease), box-shadow var(--ease);
 }
 
+.launcher-item.sticky {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+}
+
 .launcher-item:last-child {
   border-bottom: 0;
 }
@@ -1160,6 +1199,11 @@ body {
 .launcher-item.selected {
   background: var(--selected);
   box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.22) inset, 0 0 10px rgba(34, 197, 94, 0.20);
+}
+
+.launcher-item.sticky:hover,
+.launcher-item.sticky.selected {
+  background: var(--bg);
 }
 
 .launcher-item.selected::before {
@@ -1210,6 +1254,13 @@ body {
 .launcher-item-icon {
   flex: 0 0 auto;
   color: rgba(229, 231, 235, 0.9);
+}
+
+.launcher-item-appicon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .launcher-item-primary-text {

@@ -41,12 +41,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Editores
   listEditors: () => ipcRenderer.invoke('editors:list'),
   openProjectInEditor: (payload) => ipcRenderer.invoke('editors:open-project', payload),
+
+  // Atajos
+  getShortcuts: () => ipcRenderer.invoke('shortcuts:get'),
+  setShortcutBinding: (payload) => ipcRenderer.invoke('shortcuts:set-binding', payload),
   
   // Eventos
   onFocusInput: (callback) => ipcRenderer.on('focus-input', callback),
   onCheckGitConfig: (callback) => ipcRenderer.on('check-git-config', callback),
+  onShortcutInvoke: (callback) => ipcRenderer.on('shortcut:invoke', (_event, value) => callback(value)),
   removeFocusInputListener: () => ipcRenderer.removeAllListeners('focus-input'),
   removeCheckGitConfigListener: () => ipcRenderer.removeAllListeners('check-git-config'),
+  removeShortcutInvokeListener: () => ipcRenderer.removeAllListeners('shortcut:invoke'),
   
   // Utilidades
   hideWindow: () => ipcRenderer.send('window:hide'),

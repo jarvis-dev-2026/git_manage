@@ -3,6 +3,8 @@ export const LauncherViews = Object.freeze({
   ACTIONS: 'actions',
   BRANCHES: 'branches',
   EDITORS: 'editors',
+  SHORTCUTS: 'shortcuts',
+  SHORTCUT_BINDING: 'shortcut_binding',
   COMMIT_STAGE: 'commit_stage',
   COMMIT_MESSAGE: 'commit_message',
   COMMIT_SYNC_CONFIRM: 'commit_sync_confirm',
@@ -27,6 +29,9 @@ export function createInitialLauncherState() {
     projects: [],
     branches: [],
     editors: [],
+    shortcuts: { version: 1, bindings: {} },
+    shortcutEditingActionId: null,
+    shortcutIntentActionId: null,
     statusText: null,
     gitConfig: null,
     showGitWizard: false,
@@ -48,6 +53,9 @@ export const LauncherActionTypes = Object.freeze({
   SET_CURRENT_BRANCH: 'SET_CURRENT_BRANCH',
   SET_BRANCHES: 'SET_BRANCHES',
   SET_EDITORS: 'SET_EDITORS',
+  SET_SHORTCUTS: 'SET_SHORTCUTS',
+  SET_SHORTCUT_EDITING: 'SET_SHORTCUT_EDITING',
+  SET_SHORTCUT_INTENT: 'SET_SHORTCUT_INTENT',
   SET_STATUS_TEXT: 'SET_STATUS_TEXT',
   SET_GIT_CONFIG: 'SET_GIT_CONFIG',
   SET_SHOW_GIT_WIZARD: 'SET_SHOW_GIT_WIZARD',
@@ -93,6 +101,12 @@ export function launcherReducer(state, action) {
       return { ...state, branches: action.branches ?? [] };
     case LauncherActionTypes.SET_EDITORS:
       return { ...state, editors: action.editors ?? [] };
+    case LauncherActionTypes.SET_SHORTCUTS:
+      return { ...state, shortcuts: action.shortcuts ?? { version: 1, bindings: {} } };
+    case LauncherActionTypes.SET_SHORTCUT_EDITING:
+      return { ...state, shortcutEditingActionId: action.actionId ?? null };
+    case LauncherActionTypes.SET_SHORTCUT_INTENT:
+      return { ...state, shortcutIntentActionId: action.actionId ?? null };
     case LauncherActionTypes.SET_STATUS_TEXT:
       return { ...state, statusText: action.statusText ?? null };
     case LauncherActionTypes.SET_GIT_CONFIG:
@@ -118,6 +132,8 @@ export function launcherReducer(state, action) {
         progress: null,
         branches: [],
         editors: [],
+        shortcutEditingActionId: null,
+        shortcutIntentActionId: null,
         statusText: null,
         commitFlow: null,
         branchFlow: null,

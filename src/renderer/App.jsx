@@ -18,6 +18,7 @@ import {
 import * as dbService from './services/db.service';
 import * as gitService from './services/git.service';
 import * as editorsService from './services/editors.service';
+import * as shortcutsService from './services/shortcuts.service';
 import {
   CommitFlowSteps,
   createCommitFlowFromStatus,
@@ -147,6 +148,13 @@ function buildActions({ gitConfigured }) {
       disabled: true,
     },
     {
+      id: 'shortcuts',
+      label: 'Atajos de teclado',
+      description: 'Configura atajos globales (ej: F1 para cambiar de rama).',
+      kind: 'navigate',
+      to: LauncherViews.SHORTCUTS,
+    },
+    {
       id: 'git-config',
       label: 'Configurar Git',
       description: gitConfigured
@@ -155,6 +163,93 @@ function buildActions({ gitConfigured }) {
       kind: 'overlay',
     },
   ];
+}
+
+const ShortcutConfigActions = Object.freeze([
+  {
+    id: 'branches',
+    label: 'Cambiar rama',
+    description: 'Abre la app → eliges proyecto → selector de ramas.',
+  },
+  {
+    id: 'commit-flow',
+    label: 'Commit + Push + Sync',
+    description: 'Abre la app → eliges proyecto → flujo de commit.',
+  },
+  {
+    id: 'open-editor',
+    label: 'Abrir en editor',
+    description: 'Abre la app → eliges proyecto → lista de editores.',
+  },
+  {
+    id: 'status',
+    label: 'Ver estado',
+    description: 'Abre la app → eliges proyecto → resumen de estado.',
+  },
+  {
+    id: 'pull',
+    label: 'Pull',
+    description: 'Abre la app → eliges proyecto → git pull.',
+  },
+  {
+    id: 'push',
+    label: 'Push',
+    description: 'Abre la app → eliges proyecto → git push.',
+  },
+  {
+    id: 'branch-from',
+    label: 'Crear rama desde otra',
+    description: 'Abre la app → eliges proyecto → flujo para crear rama.',
+  },
+]);
+
+function normalizeShortcutAccelerator(value) {
+  const v = (value || '').toString().trim();
+  return v || null;
+}
+
+function getShortcutBinding(shortcuts, actionId) {
+  const bindings = shortcuts?.bindings && typeof shortcuts.bindings === 'object' ? shortcuts.bindings : {};
+  return normalizeShortcutAccelerator(bindings[actionId]);
+}
+
+function buildShortcutItems(shortcuts, filter) {
+  const q = (filter || '').toString().trim().toLowerCase();
+  const items = ShortcutConfigActions.map((a) => {
+    const accelerator = getShortcutBinding(shortcuts, a.id);
+    return {
+      id: a.id,
+      kind: 'shortcut',
+      actionId: a.id,
+      label: a.label,
+      description: accelerator ? `${a.description} · ${accelerator}` : `${a.description} · (sin asignar)`,
+      accelerator,
+    };
+  });
+
+  if (!q) return items;
+  return items.filter(
+    (i) =>
+      i.label.toLowerCase().includes(q) ||
+      (i.description ? i.description.toLowerCase().includes(q) : false) ||
+      (i.accelerator ? i.accelerator.toLowerCase().includes(q) : false)
+  );
+}
+
+function buildShortcutBindingItems(currentAccelerator) {
+  const current = normalizeShortcutAccelerator(currentAccelerator);
+  const options = [
+    { id: '__unset__', kind: 'shortcut_binding', accelerator: null, label: 'Desactivar', description: 'No asignar atajo' },
+    ...Array.from({ length: 12 }, (_v, i) => {
+      const key = `F${i + 1}`;
+      return { id: key, kind: 'shortcut_binding', accelerator: key, label: key, description: 'Atajo global' };
+    }),
+  ];
+
+  return options.map((o) => ({
+    ...o,
+    sticky: o.accelerator === current,
+  }));
 }
 
 function formatGitErrorMessage(error) {
@@ -271,6 +366,13 @@ export default function App() {
         return filteredBranches;
       case LauncherViews.EDITORS:
         return filteredEditors;
+      case LauncherViews.SHORTCUTS:
+        return buildShortcutItems(state.shortcuts, state.filter);
+      case LauncherViews.SHORTCUT_BINDING: {
+        const actionId = state.shortcutEditingActionId;
+        const current = actionId ? getShortcutBinding(state.shortcuts, actionId) : null;
+        return buildShortcutBindingItems(current);
+      }
       case LauncherViews.COMMIT_STAGE:
         return buildStageItems(state.commitFlow);
       case LauncherViews.COMMIT_MESSAGE:
@@ -301,6 +403,13 @@ export default function App() {
                 : validation.reason,
             disabled,
           },
+          {
+            id: '__base_branch_info__',
+            kind: 'info',
+            label: 'Rama base seleccionada',
+            description: base,
+            disabled: true,
+          }
         ];
       }
       case LauncherViews.PUSH_PULL_BRANCH:
@@ -314,6 +423,9 @@ export default function App() {
     filteredActions,
     filteredBranches,
     filteredEditors,
+    state.shortcuts,
+    state.shortcutEditingActionId,
+    state.filter,
     state.commitFlow,
     state.branchFlow,
     state.pushPullFlow,
@@ -332,6 +444,8 @@ export default function App() {
     if (state.view === LauncherViews.ACTIONS) return `Acciones (${filteredActions.length})`;
     if (state.view === LauncherViews.BRANCHES) return `Ramas (${filteredBranches.length})`;
     if (state.view === LauncherViews.EDITORS) return `Editores (${filteredEditors.length})`;
+    if (state.view === LauncherViews.SHORTCUTS) return 'Atajos de teclado';
+    if (state.view === LauncherViews.SHORTCUT_BINDING) return 'Atajos · Asignar tecla';
     if (state.view === LauncherViews.COMMIT_STAGE) return 'Commit (1/5) · Selección de archivos';
     if (state.view === LauncherViews.COMMIT_MESSAGE) return 'Commit (2/5) · Mensaje';
     if (state.view === LauncherViews.COMMIT_SYNC_CONFIRM) return 'Sync (3/5) · Actualizar con otra rama';
@@ -354,6 +468,12 @@ export default function App() {
   }, [state.view, state.selectedProject, state.currentBranch]);
 
   const navHint = useMemo(() => {
+    if (state.view === LauncherViews.SHORTCUTS) {
+      return '↑ ↓ navegar • Enter configurar • Esc volver';
+    }
+    if (state.view === LauncherViews.SHORTCUT_BINDING) {
+      return '↑ ↓ navegar • Enter asignar • Esc volver';
+    }
     if (state.view === LauncherViews.COMMIT_STAGE) {
       return '↑ ↓ navegar • Enter marcar/acción • Esc volver';
     }
@@ -461,6 +581,21 @@ export default function App() {
     }
   }, []);
 
+  const loadShortcuts = useCallback(async () => {
+    try {
+      const result = await shortcutsService.getShortcuts();
+      if (result && result.success && result.config) {
+        dispatch({ type: LauncherActionTypes.SET_SHORTCUTS, shortcuts: result.config });
+      }
+    } catch (error) {
+      dispatch({
+        type: LauncherActionTypes.SET_MESSAGE,
+        message: `❌ Error cargando atajos: ${error?.message || 'Error'}`,
+        messageType: 'error',
+      });
+    }
+  }, []);
+
   const enterProject = useCallback(
     async (project) => {
       if (!project) return;
@@ -488,9 +623,9 @@ export default function App() {
     await loadProjects();
   }, [loadProjects]);
 
-  const enterBranches = useCallback(async () => {
-    const project = state.selectedProject;
+  const enterBranchesForProject = useCallback(async (project) => {
     if (!project) return;
+    dispatch({ type: LauncherActionTypes.SET_SELECTED_PROJECT, project });
     dispatch({ type: LauncherActionTypes.SET_BRANCHES, branches: [] });
     dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
     dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCHES });
@@ -504,11 +639,16 @@ export default function App() {
       dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: current ?? null });
       return info;
     });
-  }, [state.selectedProject, runWithFeedback]);
+  }, [runWithFeedback]);
 
-  const enterEditors = useCallback(async () => {
+  const enterBranches = useCallback(async () => {
     const project = state.selectedProject;
+    await enterBranchesForProject(project);
+  }, [state.selectedProject, enterBranchesForProject]);
+
+  const enterEditorsForProject = useCallback(async (project) => {
     if (!project) return;
+    dispatch({ type: LauncherActionTypes.SET_SELECTED_PROJECT, project });
     dispatch({ type: LauncherActionTypes.SET_EDITORS, editors: [] });
     dispatch({ type: LauncherActionTypes.SET_STATUS_TEXT, statusText: null });
     dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.EDITORS });
@@ -517,7 +657,12 @@ export default function App() {
       dispatch({ type: LauncherActionTypes.SET_EDITORS, editors });
       return { success: true };
     });
-  }, [state.selectedProject, runWithFeedback]);
+  }, [runWithFeedback]);
+
+  const enterEditors = useCallback(async () => {
+    const project = state.selectedProject;
+    await enterEditorsForProject(project);
+  }, [state.selectedProject, enterEditorsForProject]);
 
   const goBack = useCallback(() => {
     if (state.busy) return;
@@ -577,6 +722,19 @@ export default function App() {
       dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
       return;
     }
+    if (state.view === LauncherViews.SHORTCUT_BINDING) {
+      dispatch({ type: LauncherActionTypes.SET_SHORTCUT_EDITING, actionId: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.SHORTCUTS });
+      return;
+    }
+    if (state.view === LauncherViews.SHORTCUTS) {
+      if (state.selectedProject) {
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.ACTIONS });
+      } else {
+        dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.PROJECTS });
+      }
+      return;
+    }
     if (state.view === LauncherViews.ACTIONS) {
       dispatch({ type: LauncherActionTypes.RESET_CONTEXT });
       dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.PROJECTS });
@@ -593,8 +751,8 @@ export default function App() {
   }, [state.view, state.filter, state.busy, state.statusText, state.showGitWizard, applyCommitFlow, applyBranchFlow, applyPushPullFlow]);
 
   const executeAction = useCallback(
-    async (action) => {
-      const project = state.selectedProject;
+    async (action, projectOverride) => {
+      const project = projectOverride || state.selectedProject;
       if (!project) return;
 
       if (action.id === 'pull' || action.id === 'push') {
@@ -629,6 +787,10 @@ export default function App() {
         dispatch({ type: LauncherActionTypes.SET_COMMIT_FLOW, commitFlow: flow });
         dispatch({ type: LauncherActionTypes.SET_CURRENT_BRANCH, branch: status?.current ?? null });
         dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.COMMIT_STAGE });
+        dispatch({
+          type: LauncherActionTypes.SET_SELECTED_INDEX,
+          selectedIndex: (Array.isArray(flow?.files) && flow.files.length > 0) ? 2 : 1,
+        });
         return;
       }
 
@@ -687,6 +849,23 @@ export default function App() {
         await runWithFeedback('Añadir proyecto', openAddProject);
         return;
       }
+      if (state.shortcutIntentActionId) {
+        const actionId = state.shortcutIntentActionId;
+        dispatch({ type: LauncherActionTypes.SET_SHORTCUT_INTENT, actionId: null });
+
+        if (actionId === 'branches') {
+          await enterBranchesForProject(item);
+          return;
+        }
+        if (actionId === 'open-editor') {
+          await enterEditorsForProject(item);
+          return;
+        }
+
+        await executeAction({ id: actionId, label: actionId }, item);
+        return;
+      }
+
       await enterProject(item);
       return;
     }
@@ -702,8 +881,57 @@ export default function App() {
           await enterEditors();
           return;
         }
+        if (item.to === LauncherViews.SHORTCUTS) {
+          await loadShortcuts();
+          dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.SHORTCUTS });
+          return;
+        }
       }
       await executeAction(item);
+      return;
+    }
+
+    if (view === LauncherViews.SHORTCUTS) {
+      if (item.kind !== 'shortcut') return;
+      dispatch({ type: LauncherActionTypes.SET_SHORTCUT_EDITING, actionId: item.actionId });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.SHORTCUT_BINDING });
+      return;
+    }
+
+    if (view === LauncherViews.SHORTCUT_BINDING) {
+      const actionId = state.shortcutEditingActionId;
+      if (!actionId) return;
+      if (item.kind !== 'shortcut_binding') return;
+
+      let result = null;
+      try {
+        result = await shortcutsService.setShortcutBinding({
+          actionId,
+          accelerator: item.accelerator,
+        });
+      } catch (error) {
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ Guardando atajo: ${error?.message || 'Error'}`,
+          messageType: 'error',
+        });
+        return;
+      }
+
+      if (result && result.success && result.config) {
+        dispatch({ type: LauncherActionTypes.SET_SHORTCUTS, shortcuts: result.config });
+      } else {
+        dispatch({
+          type: LauncherActionTypes.SET_MESSAGE,
+          message: `❌ Guardando atajo: ${result?.error || 'Error'}`,
+          messageType: 'error',
+        });
+        return;
+      }
+
+      dispatch({ type: LauncherActionTypes.SET_SHORTCUT_EDITING, actionId: null });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.SHORTCUTS });
+      dispatch({ type: LauncherActionTypes.SET_MESSAGE, message: '✔ Atajo guardado', messageType: 'success' });
       return;
     }
 
@@ -852,8 +1080,11 @@ export default function App() {
     if (view === LauncherViews.BRANCH_FROM_BASE) {
       if (!state.branchFlow) return;
       if (item.kind !== 'branch') return;
-      applyBranchFlow({ type: 'SELECT_BASE_BRANCH', branch: item.branch });
-      applyBranchFlow({ type: 'SET_STEP', step: BranchFlowSteps.NAME });
+      const nextFlow = branchFlowReducer(
+        branchFlowReducer(state.branchFlow, { type: 'SELECT_BASE_BRANCH', branch: item.branch }),
+        { type: 'SET_STEP', step: BranchFlowSteps.NAME }
+      );
+      dispatch({ type: LauncherActionTypes.SET_BRANCH_FLOW, branchFlow: nextFlow });
       dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.BRANCH_FROM_NAME });
       return;
     }
@@ -967,16 +1198,21 @@ export default function App() {
     state.commitFlow,
     state.branchFlow,
     state.pushPullFlow,
+    state.shortcutIntentActionId,
+    state.shortcutEditingActionId,
     enterProject,
     runWithFeedback,
     openAddProject,
     enterBranches,
+    enterBranchesForProject,
     enterEditors,
+    enterEditorsForProject,
     executeAction,
     executeBranchCheckout,
     applyCommitFlow,
     applyBranchFlow,
     applyPushPullFlow,
+    loadShortcuts,
   ]);
 
   const onEnter = useCallback(async () => {
@@ -996,6 +1232,7 @@ export default function App() {
 
     loadProjects();
     loadGitConfig();
+    loadShortcuts();
     api
       .getVersion?.()
       .then((v) => setAppVersion(typeof v === 'string' ? v : null))
@@ -1016,12 +1253,22 @@ export default function App() {
       loadGitConfig();
     });
 
+    api.onShortcutInvoke((payload) => {
+      const actionId = payload?.actionId;
+      if (!actionId) return;
+      dispatch({ type: LauncherActionTypes.RESET_CONTEXT });
+      dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.PROJECTS });
+      dispatch({ type: LauncherActionTypes.SET_SHORTCUT_INTENT, actionId });
+      setFocusKey((k) => k + 1);
+    });
+
     return () => {
       api.removeFocusInputListener();
       api.removeGitProgressListener();
       api.removeCheckGitConfigListener();
+      api.removeShortcutInvokeListener();
     };
-  }, [loadProjects, loadGitConfig]);
+  }, [loadProjects, loadGitConfig, loadShortcuts]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -1104,6 +1351,8 @@ export default function App() {
     }
 
     if (
+      state.view === LauncherViews.SHORTCUTS ||
+      state.view === LauncherViews.SHORTCUT_BINDING ||
       state.view === LauncherViews.COMMIT_STAGE ||
       state.view === LauncherViews.COMMIT_MESSAGE ||
       state.view === LauncherViews.COMMIT_SYNC_CONFIRM ||
@@ -1114,6 +1363,10 @@ export default function App() {
       state.view === LauncherViews.PUSH_PULL_BRANCH
     ) {
       const selectedByPath = state.commitFlow?.selectedByPath ?? {};
+      const currentBinding =
+        state.view === LauncherViews.SHORTCUT_BINDING && state.shortcutEditingActionId
+          ? getShortcutBinding(state.shortcuts, state.shortcutEditingActionId)
+          : null;
       return (
         <FlowList
           items={currentItems}
@@ -1121,6 +1374,12 @@ export default function App() {
           onHoverIndex={onHoverIndex}
           onSelectIndex={onSelectIndex}
           renderRight={(item) => {
+            if (state.view === LauncherViews.SHORTCUTS && item.kind === 'shortcut') {
+              return item.accelerator ? <span className="launcher-chip">{item.accelerator}</span> : null;
+            }
+            if (state.view === LauncherViews.SHORTCUT_BINDING && item.kind === 'shortcut_binding') {
+              return item.accelerator && item.accelerator === currentBinding ? <span className="launcher-chip">✓</span> : null;
+            }
             if (state.view === LauncherViews.COMMIT_STAGE && item.kind === 'file' && item.path) {
               return selectedByPath[item.path] ? <span className="launcher-chip">✓</span> : null;
             }
@@ -1164,6 +1423,8 @@ export default function App() {
     onHoverIndex,
     onSelectIndex,
     state.commitFlow,
+    state.shortcuts,
+    state.shortcutEditingActionId,
   ]);
 
   const headerInputValue = useMemo(() => {
@@ -1181,6 +1442,8 @@ export default function App() {
     if (state.view === LauncherViews.ACTIONS) return 'Buscar acciones…';
     if (state.view === LauncherViews.BRANCHES) return 'Buscar ramas…';
     if (state.view === LauncherViews.EDITORS) return 'Buscar editores…';
+    if (state.view === LauncherViews.SHORTCUTS) return 'Buscar atajos…';
+    if (state.view === LauncherViews.SHORTCUT_BINDING) return 'Seleccionar tecla…';
     if (state.view === LauncherViews.COMMIT_STAGE) return 'Filtrar archivos…';
     if (state.view === LauncherViews.COMMIT_MESSAGE) return 'Mensaje de commit…';
     if (state.view === LauncherViews.COMMIT_SYNC_BRANCH) return 'Filtrar ramas…';
@@ -1232,6 +1495,13 @@ export default function App() {
         busy={state.busy}
         focusKey={focusKey}
         placeholder={headerPlaceholder}
+        onOpenSettings={() => {
+          if (state.view === LauncherViews.SHORTCUTS || state.view === LauncherViews.SHORTCUT_BINDING) {
+            goBack();
+          } else {
+            dispatch({ type: LauncherActionTypes.SET_VIEW, view: LauncherViews.SHORTCUTS });
+          }
+        }}
       />
 
       <div className="launcher-body">
@@ -1261,17 +1531,17 @@ export default function App() {
         </div>
       ) : null}
 
-      <div className="launcher-hint">
-        {navHint}
-        {appVersion ? ` • v${appVersion}` : ''}
-      </div>
-
       <FeedbackBar
         busy={state.busy}
         progress={state.progress}
         message={state.message}
         messageType={state.messageType}
       />
+
+      <div className="launcher-hint">
+        {navHint}
+        {appVersion ? ` • v${appVersion}` : ''}
+      </div>
 
       {state.showGitWizard ? (
         <GitConfigWizard onClose={() => dispatch({ type: LauncherActionTypes.SET_SHOW_GIT_WIZARD, show: false })} />

@@ -18,7 +18,11 @@ export default function EditorList({
       emptyText={emptyText ?? 'No se encontraron editores instalados'}
       renderPrimary={(e) => (
         <span className="launcher-item-primary-with-icon">
-          <ExternalLink size={14} className="launcher-item-icon" />
+          {e.iconDataUrl ? (
+            <img className="launcher-item-appicon" src={e.iconDataUrl} alt="" />
+          ) : (
+            <ExternalLink size={14} className="launcher-item-icon" />
+          )}
           <span className="launcher-item-primary-text">{e.name}</span>
         </span>
       )}

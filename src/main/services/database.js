@@ -8,6 +8,8 @@ class DatabaseService {
     this.stmtGetAllProjects = null;
     this.stmtAddProject = null;
     this.stmtRemoveProject = null;
+    this.stmtGetSetting = null;
+    this.stmtSetSetting = null;
     this.ioRetryDone = false;
   }
 
@@ -27,6 +29,12 @@ class DatabaseService {
         );
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_path ON projects(path);
+
+        CREATE TABLE IF NOT EXISTS settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
       `);
 
       this.stmtGetAllProjects = this.db.prepare(
@@ -36,6 +44,13 @@ class DatabaseService {
         'INSERT INTO projects (name, path) VALUES (@name, @path)'
       );
       this.stmtRemoveProject = this.db.prepare('DELETE FROM projects WHERE id = ?');
+
+      this.stmtGetSetting = this.db.prepare('SELECT value FROM settings WHERE key = ?');
+      this.stmtSetSetting = this.db.prepare(`
+        INSERT INTO settings (key, value, updated_at)
+        VALUES (?, ?, datetime('now'))
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+      `);
     } catch (error) {
       try {
         this.db?.close();
@@ -45,6 +60,8 @@ class DatabaseService {
       this.stmtGetAllProjects = null;
       this.stmtAddProject = null;
       this.stmtRemoveProject = null;
+      this.stmtGetSetting = null;
+      this.stmtSetSetting = null;
 
       const code = String(error?.code || '');
       const msg = String(error?.message || '');
@@ -105,6 +122,23 @@ class DatabaseService {
     if (info.changes === 0) throw new Error('Proyecto no encontrado');
   }
 
+  getSetting(key) {
+    this._ensureReady();
+    const k = (key || '').toString();
+    if (!k) throw new Error('Key inválida');
+    const row = this.stmtGetSetting.get(k);
+    return row?.value ?? null;
+  }
+
+  setSetting(key, value) {
+    this._ensureReady();
+    const k = (key || '').toString();
+    if (!k) throw new Error('Key inválida');
+    const v = (value ?? '').toString();
+    this.stmtSetSetting.run(k, v);
+    return { success: true };
+  }
+
   close() {
     if (!this.db) return;
     this.db.close();
@@ -113,7 +147,7 @@ class DatabaseService {
 
   _ensureReady() {
     if (!this.db) throw new Error('La base de datos no está inicializada');
-    if (!this.stmtGetAllProjects || !this.stmtAddProject || !this.stmtRemoveProject) {
+    if (!this.stmtGetAllProjects || !this.stmtAddProject || !this.stmtRemoveProject || !this.stmtGetSetting || !this.stmtSetSetting) {
       throw new Error('La base de datos no está lista');
     }
   }

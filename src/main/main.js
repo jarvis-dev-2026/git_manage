@@ -16,6 +16,7 @@ let editorsService = null;
 // Ventana principal
 let mainWindow = null;
 let suppressHideOnBlur = false;
+let shortcutBindings = new Map();
 
 // Configuración
 const isDev = process.env.NODE_ENV === 'development';
@@ -23,6 +24,178 @@ const APP_WIDTH = 800;
 const APP_HEIGHT = 600;
 const LAUNCHER_WIDTH = 720;
 const LAUNCHER_HEIGHT = 480;
+
+const ShortcutActionIds = Object.freeze({
+  BRANCHES: 'branches',
+  COMMIT_FLOW: 'commit-flow',
+  OPEN_EDITOR: 'open-editor',
+  STATUS: 'status',
+  PULL: 'pull',
+  PUSH: 'push',
+  BRANCH_FROM: 'branch-from',
+});
+
+function defaultShortcutsConfig() {
+  return {
+    version: 1,
+    bindings: {},
+  };
+}
+
+function loadShortcutsConfig() {
+  try {
+    if (!dbService) return defaultShortcutsConfig();
+    const raw = dbService.getSetting('shortcuts');
+    if (!raw) return defaultShortcutsConfig();
+    const parsed = JSON.parse(raw);
+    const bindings = parsed?.bindings && typeof parsed.bindings === 'object' ? parsed.bindings : {};
+    return { version: 1, bindings };
+  } catch {
+    return defaultShortcutsConfig();
+  }
+}
+
+function saveShortcutsConfig(config) {
+  if (!dbService) throw new Error('Servicio de base de datos no disponible');
+  const normalized = config && typeof config === 'object' ? config : defaultShortcutsConfig();
+  dbService.setSetting('shortcuts', JSON.stringify(normalized));
+  return normalized;
+}
+
+function showLauncherWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const cursorPoint = screen.getCursorScreenPoint();
+  const currentDisplay = screen.getDisplayNearestPoint(cursorPoint);
+  const { width, height } = mainWindow.getBounds();
+  const x = Math.round(currentDisplay.bounds.x + (currentDisplay.bounds.width - width) / 2);
+  const y = Math.round(currentDisplay.bounds.y + (currentDisplay.bounds.height - height) / 2);
+
+  mainWindow.setPosition(x, y);
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function isValidShortcutAction(actionId) {
+  return Object.values(ShortcutActionIds).includes(actionId);
+}
+
+function registerActionShortcut(actionId, accelerator) {
+  if (!isValidShortcutAction(actionId)) {
+    return { success: false, error: 'Acción de atajo inválida' };
+  }
+
+  const next = (accelerator || '').toString().trim();
+  const previous = shortcutBindings.get(actionId) || null;
+
+  if (!next) {
+    if (previous) {
+      try {
+        globalShortcut.unregister(previous);
+      } catch {
+      }
+    }
+    shortcutBindings.delete(actionId);
+    return { success: true, accelerator: null };
+  }
+
+  for (const [otherActionId, otherAccel] of shortcutBindings.entries()) {
+    if (otherActionId === actionId) continue;
+    if (otherAccel === next) {
+      return { success: false, error: 'Ese atajo ya está asignado a otra acción' };
+    }
+  }
+
+  if (previous && previous !== next) {
+    try {
+      globalShortcut.unregister(previous);
+    } catch {
+    }
+  }
+
+  if (globalShortcut.isRegistered(next)) {
+    if (previous !== next) {
+      if (previous) {
+        try {
+          globalShortcut.register(previous, () => {
+            showLauncherWindow();
+            mainWindow?.webContents?.send('shortcut:invoke', { actionId });
+          });
+        } catch {
+        }
+      }
+      return { success: false, error: 'Ese atajo ya está en uso por el sistema o la app' };
+    }
+    shortcutBindings.set(actionId, next);
+    return { success: true, accelerator: next };
+  }
+
+  const ok = globalShortcut.register(next, () => {
+    showLauncherWindow();
+    mainWindow?.webContents?.send('shortcut:invoke', { actionId });
+    mainWindow?.webContents?.send('check-git-config');
+  });
+
+  if (!ok) {
+    if (previous && previous !== next) {
+      try {
+        globalShortcut.register(previous, () => {
+          showLauncherWindow();
+          mainWindow?.webContents?.send('shortcut:invoke', { actionId });
+        });
+      } catch {
+      }
+    }
+    return { success: false, error: 'No se pudo registrar el atajo (posible conflicto)' };
+  }
+
+  shortcutBindings.set(actionId, next);
+  return { success: true, accelerator: next };
+}
+
+function registerAllActionShortcutsFromConfig(config) {
+  const bindings = config?.bindings && typeof config.bindings === 'object' ? config.bindings : {};
+  for (const [actionId, accelerator] of Object.entries(bindings)) {
+    if (!isValidShortcutAction(actionId)) continue;
+    registerActionShortcut(actionId, accelerator);
+  }
+}
+
+function configureAutoLaunch() {
+  if (isDev) return;
+
+  try {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      app.setLoginItemSettings({
+        openAtLogin: true,
+        openAsHidden: true,
+        args: ['--autostart'],
+      });
+      return;
+    }
+
+    const home = os.homedir();
+    if (!home) return;
+    const autostartDir = path.join(home, '.config', 'autostart');
+    fs.mkdirSync(autostartDir, { recursive: true });
+    const desktopFile = path.join(autostartDir, 'gitpilot.desktop');
+    const execPath = process.execPath;
+    if (!execPath) return;
+
+    const content = [
+      '[Desktop Entry]',
+      'Type=Application',
+      'Version=1.0',
+      'Name=GitPilot',
+      'Comment=GitPilot - Git Launcher',
+      `Exec="${execPath}" --autostart`,
+      'Terminal=false',
+      'X-GNOME-Autostart-enabled=true',
+    ].join('\n');
+
+    fs.writeFileSync(desktopFile, content, 'utf8');
+  } catch {
+  }
+}
 
 function isWritableDirectory(dirPath) {
   if (!dirPath || typeof dirPath !== 'string') return false;
@@ -120,6 +293,9 @@ function createWindow() {
 
   // Inicializar servicios
   initializeServices();
+
+  const shortcutsConfig = loadShortcutsConfig();
+  registerAllActionShortcutsFromConfig(shortcutsConfig);
 }
 
 function initializeServices() {
@@ -182,16 +358,7 @@ function registerGlobalShortcut() {
     if (mainWindow.isVisible()) {
       mainWindow.hide();
     } else {
-      // Centrar y mostrar en la pantalla donde está el cursor
-      const cursorPoint = screen.getCursorScreenPoint();
-      const currentDisplay = screen.getDisplayNearestPoint(cursorPoint);
-      const { width, height } = mainWindow.getBounds();
-      const x = Math.round(currentDisplay.bounds.x + (currentDisplay.bounds.width - width) / 2);
-      const y = Math.round(currentDisplay.bounds.y + (currentDisplay.bounds.height - height) / 2);
-      
-      mainWindow.setPosition(x, y);
-      mainWindow.show();
-      mainWindow.focus();
+      showLauncherWindow();
       
       // Enfocar input
       mainWindow.webContents.send('focus-input');
@@ -233,6 +400,41 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('app:version', () => app.getVersion());
+
+  ipcMain.handle('shortcuts:get', async () => {
+    try {
+      const config = loadShortcutsConfig();
+      return { success: true, config };
+    } catch (error) {
+      return { success: false, error: error?.message || 'Error leyendo atajos' };
+    }
+  });
+
+  ipcMain.handle('shortcuts:set-binding', async (_event, payload) => {
+    try {
+      const actionId = (payload?.actionId || '').toString();
+      const accelerator = payload?.accelerator == null ? null : payload.accelerator;
+      if (!isValidShortcutAction(actionId)) {
+        return { success: false, error: 'Acción inválida' };
+      }
+
+      const reg = registerActionShortcut(actionId, accelerator);
+      if (!reg.success) return { success: false, error: reg.error };
+
+      const current = loadShortcutsConfig();
+      const nextConfig = {
+        version: 1,
+        bindings: {
+          ...(current.bindings || {}),
+          [actionId]: accelerator,
+        },
+      };
+      const saved = saveShortcutsConfig(nextConfig);
+      return { success: true, config: saved };
+    } catch (error) {
+      return { success: false, error: error?.message || 'Error guardando atajo' };
+    }
+  });
 
   // Proyectos
   ipcMain.handle('projects:list', async () => {
@@ -494,6 +696,7 @@ function setupIpcHandlers() {
 // Eventos de la aplicación
 app.whenReady().then(() => {
   configureAppPaths();
+  configureAutoLaunch();
   createWindow();
   registerGlobalShortcut();
   setupIpcHandlers();

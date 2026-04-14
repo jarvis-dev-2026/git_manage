@@ -233,7 +233,18 @@ class GitService {
   async createBranchFrom(projectPath, newBranch, baseBranch) {
     try {
       const git = simpleGit(projectPath);
-      await git.checkout(['-b', newBranch, baseBranch]);
+      const rawBase = (baseBranch || '').toString().trim();
+      const baseRef = rawBase.startsWith('remotes/') ? rawBase.slice('remotes/'.length) : rawBase;
+      const remotes = await git.getRemotes(true);
+      const remoteNames = new Set((remotes || []).map((r) => r.name).filter(Boolean));
+      const prefix = baseRef.includes('/') ? baseRef.split('/')[0] : null;
+      const isRemoteTracking = prefix ? remoteNames.has(prefix) : false;
+
+      if (isRemoteTracking) {
+        await git.checkout(['-b', newBranch, '--track', baseRef]);
+      } else {
+        await git.checkout(['-b', newBranch, baseRef]);
+      }
       return { success: true, message: `Rama creada: ${newBranch}`, branch: newBranch, base: baseBranch };
     } catch (error) {
       throw new Error(`Error creando rama: ${error.message}`);
