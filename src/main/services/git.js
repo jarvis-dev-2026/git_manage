@@ -122,6 +122,9 @@ class GitService {
   async push(projectPath, remote = 'origin', branch = '') {
     try {
       const git = simpleGit(projectPath);
+      // In case local branch has no remote tracking branch or has a different name,
+      // try normal push first, if it fails because of upstream mismatch, it will be handled
+      // by the client code calling pushSetUpstream.
       const pushResult = branch ? await git.push(remote, branch) : await git.push();
       
       return {
@@ -185,7 +188,7 @@ class GitService {
   async pushSetUpstream(projectPath, branchName, remote = 'origin') {
     try {
       const git = simpleGit(projectPath);
-      const result = await git.raw(['push', '-u', remote, branchName]);
+      const result = await git.raw(['push', '-u', remote, `HEAD:${branchName}`]);
       return {
         success: true,
         message: `Push con upstream (${remote}/${branchName}) realizado`,

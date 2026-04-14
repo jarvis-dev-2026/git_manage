@@ -289,7 +289,8 @@ function isNoUpstreamPushError(error) {
     msg.includes('set-upstream') ||
     msg.includes('--set-upstream') ||
     msg.includes('no upstream') ||
-    msg.includes('the current branch') && msg.includes('has no remote')
+    msg.includes('the upstream branch of your current branch does not match') ||
+    (msg.includes('the current branch') && msg.includes('has no remote'))
   );
 }
 
@@ -978,7 +979,7 @@ export default function App() {
           if (!isNoUpstreamPushError(error)) throw error;
           const branchName = state.commitFlow.currentBranch || state.currentBranch;
           if (!branchName) throw error;
-          const pushUpResult = await gitService.pushUpstream(project.path, branchName, 'origin');
+          const pushUpResult = await gitService.pushSetUpstream(project.path, branchName, 'origin');
           if (pushUpResult && pushUpResult.error) throw new Error(pushUpResult.error);
         }
 
